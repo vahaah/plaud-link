@@ -120,7 +120,11 @@ pub fn verify_ogg_opus(bytes: &[u8]) -> Result<OggInfo> {
     let mut saw_eos = false;
     let mut header_packets = 0u8;
     let mut packet = Vec::new();
+    let mut stream_serial = 0u32;
     while offset < bytes.len() {
+        if saw_eos {
+            return Err(Error::OggVerify);
+        }
         if bytes.len() < offset + 27 {
             return Err(Error::OggVerify);
         }
@@ -129,6 +133,16 @@ pub fn verify_ogg_opus(bytes: &[u8]) -> Result<OggInfo> {
         }
         let header_type = bytes[offset + 5];
         let granule = u64::from_le_bytes(bytes[offset + 6..offset + 14].try_into().unwrap());
+        let serial = u32::from_le_bytes(bytes[offset + 14..offset + 18].try_into().unwrap());
+        let sequence = u32::from_le_bytes(bytes[offset + 18..offset + 22].try_into().unwrap());
+        if sequence != pages {
+            return Err(Error::OggVerify);
+        }
+        if pages == 0 {
+            stream_serial = serial;
+        } else if serial != stream_serial {
+            return Err(Error::OggVerify);
+        }
         let nsegs = bytes[offset + 26] as usize;
         if bytes.len() < offset + 27 + nsegs {
             return Err(Error::OggVerify);
@@ -151,6 +165,7 @@ pub fn verify_ogg_opus(bytes: &[u8]) -> Result<OggInfo> {
         if pages > 0 && (header_type & 0x01 != 0) != !packet.is_empty() {
             return Err(Error::OggVerify);
         }
+        let audio_before = audio_packets;
         let body = &bytes[offset + 27 + nsegs..offset + page_len];
         let mut body_off = 0usize;
         for &s in segs {
@@ -186,6 +201,9 @@ pub fn verify_ogg_opus(bytes: &[u8]) -> Result<OggInfo> {
             }
         }
         if pages == 0 && header_packets != 1 {
+            return Err(Error::OggVerify);
+        }
+        if audio_packets > audio_before && granule != GRANULE_PER_FRAME * audio_packets {
             return Err(Error::OggVerify);
         }
         if !packet.is_empty() && header_type & 0x04 != 0 {

@@ -195,3 +195,38 @@ fn disconnect_clears_queued_writes_and_keeps_partial_bytes() {
     );
     assert_eq!(buf.bytes, partial);
 }
+
+fn page_ranges(ogg: &[u8]) -> Vec<(usize, usize)> {
+    let mut ranges = Vec::new();
+    let mut offset = 0usize;
+    while offset < ogg.len() {
+        let nsegs = ogg[offset + 26] as usize;
+        let body: usize = ogg[offset + 27..offset + 27 + nsegs]
+            .iter()
+            .map(|s| *s as usize)
+            .sum();
+        let len = 27 + nsegs + body;
+        ranges.push((offset, offset + len));
+        offset += len;
+    }
+    ranges
+}
+
+#[test]
+fn verify_rejects_reordered_audio_pages() {
+    let raw = vec![0x11; 240];
+    let ogg = pack_ogg_opus(&raw).unwrap();
+    assert_eq!(verify_ogg_opus(&ogg).unwrap().frames, 3);
+    let pages = page_ranges(&ogg);
+    assert_eq!(pages.len(), 5);
+    let mut swapped = Vec::new();
+    swapped.extend_from_slice(&ogg[pages[0].0..pages[0].1]);
+    swapped.extend_from_slice(&ogg[pages[1].0..pages[1].1]);
+    swapped.extend_from_slice(&ogg[pages[3].0..pages[3].1]);
+    swapped.extend_from_slice(&ogg[pages[2].0..pages[2].1]);
+    swapped.extend_from_slice(&ogg[pages[4].0..pages[4].1]);
+    assert!(
+        verify_ogg_opus(&swapped).is_err(),
+        "reordered audio pages must not certify a corrupted timeline"
+    );
+}
