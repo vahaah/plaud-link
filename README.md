@@ -72,16 +72,16 @@ WASM package builds also need [`wasm-pack`](https://rustwasm.github.io/wasm-pack
 
 ### Prebuilt binaries
 
-Download the archive for your platform from [GitHub Releases](https://github.com/vahaah/plaud-link/releases/latest):
+Download the archive for your platform and `SHA256SUMS.txt` from [GitHub Releases](https://github.com/vahaah/plaud-link/releases/latest):
 
 - macOS Apple Silicon: `plaud-cli-v*-aarch64-apple-darwin.tar.gz`
 - macOS Intel: `plaud-cli-v*-x86_64-apple-darwin.tar.gz`
 - Linux x86_64: `plaud-cli-v*-x86_64-unknown-linux-gnu.tar.gz`
 
-Verify the tarball, then extract `plaud-cli`:
+`SHA256SUMS.txt` lists every platform archive. Verify only the file you downloaded, then extract `plaud-cli`:
 
 ```bash
-shasum -a 256 -c SHA256SUMS.txt
+shasum -a 256 --ignore-missing -c SHA256SUMS.txt
 tar -xzf plaud-cli-v0.1.0-aarch64-apple-darwin.tar.gz
 ```
 

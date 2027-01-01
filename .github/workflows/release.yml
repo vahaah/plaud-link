@@ -178,10 +178,14 @@ jobs:
         run: |
           set -euo pipefail
           assets=(dist/plaud-cli-*.tar.gz dist/SHA256SUMS.txt)
+          extra_flags=()
+          if [[ "${TAG}" == *-* ]]; then
+            extra_flags+=(--prerelease)
+          fi
           if gh release view "${TAG}" >/dev/null 2>&1; then
             gh release upload "${TAG}" "${assets[@]}" --clobber
           elif [ "${NOTES_FOUND}" = "true" ]; then
-            gh release create "${TAG}" "${assets[@]}" --title "${TAG}" --notes-file notes.md
+            gh release create "${TAG}" "${assets[@]}" --title "${TAG}" --notes-file notes.md "${extra_flags[@]}"
           else
-            gh release create "${TAG}" "${assets[@]}" --title "${TAG}" --generate-notes
+            gh release create "${TAG}" "${assets[@]}" --title "${TAG}" --generate-notes "${extra_flags[@]}"
           fi
