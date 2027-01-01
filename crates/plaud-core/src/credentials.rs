@@ -41,6 +41,15 @@ pub struct MemoryCredentialStore {
     inner: HashMap<String, SecretBytes>,
 }
 
+impl fmt::Debug for MemoryCredentialStore {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("MemoryCredentialStore")
+            .field("entries", &self.inner.len())
+            .field("secrets", &"[redacted]")
+            .finish()
+    }
+}
+
 impl MemoryCredentialStore {
     pub fn new() -> Self {
         Self::default()

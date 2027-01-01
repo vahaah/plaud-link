@@ -15,6 +15,7 @@ use plaud_core::protocol_v10::{token_from_secret, ProtocolV10};
 use plaud_core::transfer::TransferBuffer;
 use sha2::{Digest, Sha256};
 use std::collections::HashMap;
+use std::fmt;
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -26,11 +27,21 @@ pub trait Transport {
     fn disconnect(&mut self) -> Result<()>;
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct ScanHit {
     pub id: String,
     pub manufacturer_id: u16,
     pub manufacturer_data: Vec<u8>,
+}
+
+impl fmt::Debug for ScanHit {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ScanHit")
+            .field("id", &self.id)
+            .field("manufacturer_id", &self.manufacturer_id)
+            .field("manufacturer_data", &"[redacted]")
+            .finish()
+    }
 }
 
 pub struct MemoryKeychain {

@@ -2,6 +2,7 @@ use crate::command::{decode_handshake_response, Command};
 use crate::credentials::{CredentialStore, SecretBytes};
 use crate::error::{Error, Result};
 use crate::ogg::verify_ogg_opus;
+use std::fmt;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum State {
@@ -20,11 +21,22 @@ pub enum Event {
     Disconnected,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct ProtocolV10 {
     pub state: State,
     pub recording_active: bool,
     pending_writes: Vec<Vec<u8>>,
+}
+
+impl fmt::Debug for ProtocolV10 {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ProtocolV10")
+            .field("state", &self.state)
+            .field("recording_active", &self.recording_active)
+            .field("pending_writes", &"[redacted]")
+            .field("queued", &self.pending_writes.len())
+            .finish()
+    }
 }
 
 impl Default for ProtocolV10 {
@@ -182,6 +194,7 @@ impl ProtocolV10 {
 
     pub fn on_disconnected(&mut self) {
         self.state = State::Disconnected;
+        self.pending_writes.clear();
     }
 
     fn require_handshaked(&self) -> Result<()> {

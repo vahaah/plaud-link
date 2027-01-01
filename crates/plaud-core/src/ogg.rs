@@ -118,6 +118,8 @@ pub fn verify_ogg_opus(bytes: &[u8]) -> Result<OggInfo> {
     let mut last_granule = 0u64;
     let mut audio_packets = 0u64;
     let mut saw_eos = false;
+    let mut header_packets = 0u8;
+    let mut packet = Vec::new();
     while offset < bytes.len() {
         if bytes.len() < offset + 27 {
             return Err(Error::OggVerify);
@@ -143,19 +145,51 @@ pub fn verify_ogg_opus(bytes: &[u8]) -> Result<OggInfo> {
         if ogg_crc(&page) != stored {
             return Err(Error::OggVerify);
         }
-        if pages >= 2 {
-            // count completed packets that are not continued
-            let mut acc = 0usize;
-            for &s in segs {
-                acc += s as usize;
-                if s < 255 {
-                    if acc == OPUS_FRAME_BYTES {
-                        audio_packets += 1;
+        if pages == 0 && (header_type & 0x02 == 0 || granule != 0 || header_type & 0x01 != 0) {
+            return Err(Error::OggVerify);
+        }
+        if pages > 0 && (header_type & 0x01 != 0) != !packet.is_empty() {
+            return Err(Error::OggVerify);
+        }
+        let body = &bytes[offset + 27 + nsegs..offset + page_len];
+        let mut body_off = 0usize;
+        for &s in segs {
+            let end = body_off + s as usize;
+            packet.extend_from_slice(&body[body_off..end]);
+            body_off = end;
+            if s < 255 {
+                match header_packets {
+                    0 => {
+                        if pages != 0 {
+                            return Err(Error::OggVerify);
+                        }
+                        validate_opus_head(&packet)?;
+                        header_packets = 1;
                     }
-                    acc = 0;
+                    1 => {
+                        validate_opus_tags(&packet)?;
+                        if granule != 0 {
+                            return Err(Error::OggVerify);
+                        }
+                        header_packets = 2;
+                    }
+                    2 => {
+                        if packet.len() != OPUS_FRAME_BYTES {
+                            return Err(Error::OggVerify);
+                        }
+                        audio_packets += 1;
+                        last_granule = granule;
+                    }
+                    _ => return Err(Error::OggVerify),
                 }
+                packet.clear();
             }
-            last_granule = granule;
+        }
+        if pages == 0 && header_packets != 1 {
+            return Err(Error::OggVerify);
+        }
+        if !packet.is_empty() && header_type & 0x04 != 0 {
+            return Err(Error::OggVerify);
         }
         if header_type & 0x04 != 0 {
             saw_eos = true;
@@ -163,7 +197,7 @@ pub fn verify_ogg_opus(bytes: &[u8]) -> Result<OggInfo> {
         pages += 1;
         offset += page_len;
     }
-    if pages < 2 || !saw_eos {
+    if pages < 2 || !saw_eos || header_packets != 2 || !packet.is_empty() {
         return Err(Error::OggVerify);
     }
     if last_granule != GRANULE_PER_FRAME * audio_packets
@@ -175,4 +209,64 @@ pub fn verify_ogg_opus(bytes: &[u8]) -> Result<OggInfo> {
         frames: audio_packets,
         final_granule: if audio_packets == 0 { 0 } else { last_granule },
     })
+}
+
+fn validate_opus_head(packet: &[u8]) -> Result<()> {
+    if packet.len() < 19 || &packet[..8] != b"OpusHead" {
+        return Err(Error::OggVerify);
+    }
+    let version = packet[8];
+    if version == 0 || version > 15 {
+        return Err(Error::OggVerify);
+    }
+    let channels = packet[9];
+    if channels == 0 {
+        return Err(Error::OggVerify);
+    }
+    let family = packet[18];
+    if family == 0 {
+        if channels > 2 {
+            return Err(Error::OggVerify);
+        }
+        return Ok(());
+    }
+    if packet.len() < 21 {
+        return Err(Error::OggVerify);
+    }
+    let streams = packet[19];
+    let coupled = packet[20];
+    if streams == 0 || coupled > streams {
+        return Err(Error::OggVerify);
+    }
+    let table_len = 21 + channels as usize;
+    if packet.len() < table_len {
+        return Err(Error::OggVerify);
+    }
+    Ok(())
+}
+
+fn validate_opus_tags(packet: &[u8]) -> Result<()> {
+    if packet.len() < 16 || &packet[..8] != b"OpusTags" {
+        return Err(Error::OggVerify);
+    }
+    let vendor_len = u32::from_le_bytes(packet[8..12].try_into().unwrap()) as usize;
+    let mut off = 12usize;
+    if packet.len() < off + vendor_len + 4 {
+        return Err(Error::OggVerify);
+    }
+    off += vendor_len;
+    let comments = u32::from_le_bytes(packet[off..off + 4].try_into().unwrap()) as usize;
+    off += 4;
+    for _ in 0..comments {
+        if packet.len() < off + 4 {
+            return Err(Error::OggVerify);
+        }
+        let len = u32::from_le_bytes(packet[off..off + 4].try_into().unwrap()) as usize;
+        off += 4;
+        if packet.len() < off + len {
+            return Err(Error::OggVerify);
+        }
+        off += len;
+    }
+    Ok(())
 }

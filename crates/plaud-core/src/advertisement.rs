@@ -1,15 +1,27 @@
 use crate::error::{Error, Result};
+use std::fmt;
 
 /// BLE manufacturer company identifier used by NB-100 advertisements.
 pub const MANUFACTURER_ID: u16 = 0x005D;
 
 /// Parsed advertisement. Serial is retained for pairing keys and is never printed by the CLI scan path.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct Advertisement {
     pub model: u16,
     pub serial: [u8; 8],
     pub port_version: u16,
     pub bound: bool,
+}
+
+impl fmt::Debug for Advertisement {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Advertisement")
+            .field("model", &self.model)
+            .field("serial", &"[redacted]")
+            .field("port_version", &self.port_version)
+            .field("bound", &self.bound)
+            .finish()
+    }
 }
 
 /// Manufacturer payload layout (synthetic fixtures follow this map):

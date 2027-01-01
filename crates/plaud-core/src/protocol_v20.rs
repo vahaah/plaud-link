@@ -5,15 +5,26 @@ use chacha20::ChaCha20;
 use chacha20poly1305::aead::{Aead, KeyInit, Payload};
 use chacha20poly1305::{ChaCha20Poly1305, Nonce};
 use rsa::{PrivateKey, PublicKey};
+use std::fmt;
 
 pub const CONTAINER_MAGIC: &[u8; 8] = b"PLAUD.AI";
 pub const CONTAINER_HEADER: usize = 512;
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct SessionKeys {
     pub key: [u8; 32],
     pub nonce: [u8; 12],
     pub aad: [u8; 12],
+}
+
+impl fmt::Debug for SessionKeys {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("SessionKeys")
+            .field("key", &"[redacted]")
+            .field("nonce", &"[redacted]")
+            .field("aad", &"[redacted]")
+            .finish()
+    }
 }
 
 impl SessionKeys {

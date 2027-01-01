@@ -1,5 +1,6 @@
 use crate::error::{Error, Result};
 use crate::frame::{decode_frame, encode_command, Frame, TYPE_COMMAND};
+use std::fmt;
 
 pub const CMD_HANDSHAKE: u16 = 1;
 pub const CMD_STATUS: u16 = 3;
@@ -11,7 +12,7 @@ pub const CMD_PULL: u16 = 28;
 pub const CMD_STOP: u16 = 29;
 pub const CMD_DELETE: u16 = 30;
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub enum Command {
     Handshake {
         token: [u8; 32],
@@ -42,6 +43,54 @@ pub enum Command {
     Delete {
         session_id: u32,
     },
+}
+
+impl fmt::Debug for Command {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Command::Handshake { .. } => f.write_str("Handshake { token: [redacted] }"),
+            Command::Status => f.write_str("Status"),
+            Command::Depair { clear_storage } => f
+                .debug_struct("Depair")
+                .field("clear_storage", clear_storage)
+                .finish(),
+            Command::Storage => f.write_str("Storage"),
+            Command::SettingsRead { setting } => f
+                .debug_struct("SettingsRead")
+                .field("setting", setting)
+                .finish(),
+            Command::SettingsWrite { setting, value } => f
+                .debug_struct("SettingsWrite")
+                .field("setting", setting)
+                .field("value", value)
+                .finish(),
+            Command::List {
+                session_id,
+                timestamp,
+                retry,
+            } => f
+                .debug_struct("List")
+                .field("session_id", session_id)
+                .field("timestamp", timestamp)
+                .field("retry", retry)
+                .finish(),
+            Command::Pull {
+                session_id,
+                last_position,
+                file_size,
+            } => f
+                .debug_struct("Pull")
+                .field("session_id", session_id)
+                .field("last_position", last_position)
+                .field("file_size", file_size)
+                .finish(),
+            Command::Stop => f.write_str("Stop"),
+            Command::Delete { session_id } => f
+                .debug_struct("Delete")
+                .field("session_id", session_id)
+                .finish(),
+        }
+    }
 }
 
 impl Command {

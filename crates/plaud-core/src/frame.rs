@@ -1,13 +1,25 @@
 use crate::error::{Error, Result};
+use std::fmt;
 
 pub const TYPE_COMMAND: u8 = 1;
 pub const TYPE_DATA: u8 = 2;
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct Frame {
     pub packet_type: u8,
     pub command: u16,
     pub payload: Vec<u8>,
+}
+
+impl fmt::Debug for Frame {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Frame")
+            .field("packet_type", &self.packet_type)
+            .field("command", &self.command)
+            .field("payload", &"[redacted]")
+            .field("payload_len", &self.payload.len())
+            .finish()
+    }
 }
 
 pub fn encode_command(command: u16, payload: &[u8]) -> Vec<u8> {
