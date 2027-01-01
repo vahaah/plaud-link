@@ -158,6 +158,111 @@ fn leaving_dashboard_invalidates_bulk_pull_continuation() {
 }
 
 #[test]
+fn reconnect_during_pull_clears_transfer_and_unlocks_dashboard() {
+    let mut state = dashboard_state();
+    apply_worker(
+        &mut state,
+        WorkerEvent::List(vec![
+            sample_recording(false),
+            RecordingRow {
+                session_id: 1_798_830_418,
+                size: 80,
+                saved: false,
+            },
+        ]),
+    );
+    let cmds = reduce(&mut state, Action::PullSelected);
+    assert!(matches!(
+        cmds.as_slice(),
+        [super::state::Cmd::Pull {
+            session_id: 1_798_830_417,
+            ..
+        }]
+    ));
+    assert!(state.transfer.is_some());
+
+    let cmds = reduce(&mut state, Action::Reconnect);
+    assert!(matches!(
+        cmds.as_slice(),
+        [super::state::Cmd::Connect { device_id }] if device_id == "dev-1"
+    ));
+    assert_eq!(state.view, View::Connecting);
+    assert!(
+        state.transfer.is_none(),
+        "reconnect must clear the in-flight transfer"
+    );
+
+    let late = apply_worker(
+        &mut state,
+        WorkerEvent::PullDone {
+            session_id: 1_798_830_417,
+            path: "./recordings/dev-1/1798830417.ogg".into(),
+        },
+    );
+    assert!(
+        late.is_empty(),
+        "late PullDone must not schedule another pull: {late:?}"
+    );
+    assert!(state.transfer.is_none());
+
+    apply_worker(
+        &mut state,
+        WorkerEvent::Connecting {
+            device_id: "dev-1".into(),
+        },
+    );
+    apply_worker(
+        &mut state,
+        WorkerEvent::Connected {
+            device_id: "dev-1".into(),
+            model: "NB-100".into(),
+            protocol: "ProtocolV20".into(),
+        },
+    );
+    apply_worker(
+        &mut state,
+        WorkerEvent::List(vec![
+            sample_recording(true),
+            RecordingRow {
+                session_id: 1_798_830_418,
+                size: 80,
+                saved: false,
+            },
+        ]),
+    );
+    assert_eq!(state.view, View::Dashboard);
+    assert_eq!(state.conn, ConnStatus::Connected);
+    assert!(state.transfer.is_none());
+
+    assert!(reduce(&mut state, Action::Down).is_empty());
+    assert_eq!(state.recording_index, 1);
+    assert!(reduce(&mut state, Action::Up).is_empty());
+    assert_eq!(state.recording_index, 0);
+
+    let cmds = reduce(&mut state, Action::PullSelected);
+    assert!(matches!(
+        cmds.as_slice(),
+        [super::state::Cmd::Pull {
+            session_id: 1_798_830_417,
+            ..
+        }]
+    ));
+    apply_worker(
+        &mut state,
+        WorkerEvent::PullDone {
+            session_id: 1_798_830_417,
+            path: "./recordings/dev-1/1798830417.ogg".into(),
+        },
+    );
+    assert!(state.transfer.is_none());
+
+    assert!(reduce(&mut state, Action::Delete).is_empty());
+    assert!(state.modal.is_some());
+    assert!(reduce(&mut state, Action::ConfirmNo).is_empty());
+    assert!(state.modal.is_none());
+}
+
+#[test]
 fn delete_modal_confirm_and_cancel() {
     let mut state = dashboard_state();
     state.recordings[0].saved = true;

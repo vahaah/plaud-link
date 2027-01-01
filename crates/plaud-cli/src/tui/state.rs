@@ -335,6 +335,7 @@ pub fn apply_worker(state: &mut AppState, event: WorkerEvent) -> Vec<Cmd> {
             model,
             protocol,
         } => {
+            invalidate_batch(state);
             state.view = View::Dashboard;
             state.conn = ConnStatus::Connected;
             state.device_id = Some(device_id);
@@ -659,6 +660,7 @@ fn start_pull_new(state: &mut AppState) -> Vec<Cmd> {
 }
 
 fn reconnect(state: &mut AppState) -> Vec<Cmd> {
+    invalidate_batch(state);
     if let Some(id) = state.device_id.clone() {
         state.view = View::Connecting;
         state.conn = ConnStatus::Connecting;
