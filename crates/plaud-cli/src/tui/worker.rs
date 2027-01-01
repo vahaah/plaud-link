@@ -3,24 +3,33 @@
 use super::state::{ogg_path, Cmd, DeviceRow, RecordingRow, WorkerEvent};
 use crate::ble::BtleTransport;
 use crate::session::{receipt_path_for, LiveSession, PullProgress};
-use crate::{OsKeychain, ScanHit, Transport};
+use crate::{load_receipt, OsKeychain, ScanHit, Transport};
 use anyhow::Result;
 use plaud_core::advertisement::{model_label, parse_advertisement};
 use plaud_core::credentials::CredentialStore;
+use plaud_core::ogg::verify_ogg_opus;
 use plaud_core::protocol::{select_protocol, ProtocolKind};
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
-use std::thread;
+use std::sync::Arc;
+use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
-pub fn spawn_ble_worker(
-    out_dir: PathBuf,
-    debug: bool,
-) -> Result<(Sender<Cmd>, Receiver<WorkerEvent>)> {
+pub type WorkerHandle = (
+    Sender<Cmd>,
+    Receiver<WorkerEvent>,
+    JoinHandle<()>,
+    Arc<AtomicBool>,
+);
+
+pub fn spawn_ble_worker(out_dir: PathBuf, debug: bool) -> Result<WorkerHandle> {
     let (cmd_tx, cmd_rx) = mpsc::channel();
     let (evt_tx, evt_rx) = mpsc::channel();
-    thread::Builder::new()
+    let cancel = Arc::new(AtomicBool::new(false));
+    let cancel_worker = Arc::clone(&cancel);
+    let handle = thread::Builder::new()
         .name("plaud-ble".into())
         .spawn(move || {
             let transport = match BtleTransport::with_debug(debug) {
@@ -31,9 +40,9 @@ pub fn spawn_ble_worker(
                 }
             };
             let store = OsKeychain;
-            run_worker(transport, store, out_dir, cmd_rx, evt_tx);
+            run_worker(transport, store, out_dir, cmd_rx, evt_tx, cancel_worker);
         })?;
-    Ok((cmd_tx, evt_rx))
+    Ok((cmd_tx, evt_rx, handle, cancel))
 }
 
 pub fn run_worker<T, S>(
@@ -42,6 +51,7 @@ pub fn run_worker<T, S>(
     out_dir: PathBuf,
     cmd_rx: Receiver<Cmd>,
     evt_tx: Sender<WorkerEvent>,
+    cancel: Arc<AtomicBool>,
 ) where
     T: Transport,
     S: CredentialStore,
@@ -50,8 +60,15 @@ pub fn run_worker<T, S>(
     let mut model = "unknown".to_string();
     let mut protocol = "unreadable".to_string();
     loop {
+        if cancel.load(Ordering::SeqCst) {
+            if let Some(mut live) = session.take() {
+                let _ = live.close(&mut transport);
+            }
+            break;
+        }
         match cmd_rx.recv_timeout(Duration::from_millis(200)) {
             Ok(Cmd::Shutdown) => {
+                cancel.store(true, Ordering::SeqCst);
                 if let Some(mut live) = session.take() {
                     let _ = live.close(&mut transport);
                 }
@@ -67,7 +84,14 @@ pub fn run_worker<T, S>(
                     &mut model,
                     &mut protocol,
                     &evt_tx,
+                    &cancel,
                 ) {
+                    if cancel.load(Ordering::SeqCst) {
+                        if let Some(mut live) = session.take() {
+                            let _ = live.close(&mut transport);
+                        }
+                        break;
+                    }
                     let _ = evt_tx.send(WorkerEvent::Error(clean_error(&e.to_string())));
                     if session.is_some() {
                         if let Some(mut live) = session.take() {
@@ -93,6 +117,7 @@ fn handle_cmd<T, S>(
     model: &mut String,
     protocol: &mut String,
     evt_tx: &Sender<WorkerEvent>,
+    cancel: &AtomicBool,
 ) -> Result<()>
 where
     T: Transport,
@@ -132,6 +157,7 @@ where
             let live = session
                 .as_mut()
                 .ok_or_else(|| anyhow::anyhow!("not connected"))?;
+            let device_id = live.device_id.clone();
             let st = live.status(transport)?;
             let _ = evt_tx.send(WorkerEvent::Status {
                 state: st.state,
@@ -143,7 +169,7 @@ where
                 .map(|e| RecordingRow {
                     session_id: e.session_id,
                     size: e.file_size,
-                    saved: ogg_path(out_dir, e.session_id).exists(),
+                    saved: local_backup_saved(out_dir, &device_id, e.session_id, e.file_size),
                 })
                 .collect();
             let _ = evt_tx.send(WorkerEvent::List(rows));
@@ -166,12 +192,13 @@ where
                     filename: filename.clone(),
                 });
             };
-            live.pull(
+            live.pull_with_cancel(
                 transport,
                 session_id,
                 Some(size),
                 &path,
                 Some(&mut progress),
+                Some(cancel),
             )?;
             let _ = evt_tx.send(WorkerEvent::PullDone {
                 session_id,
@@ -205,6 +232,29 @@ where
         Cmd::Shutdown => {}
     }
     Ok(())
+}
+
+pub fn local_backup_saved(
+    out_dir: &Path,
+    device_id: &str,
+    session_id: u32,
+    file_size: u32,
+) -> bool {
+    let path = ogg_path(out_dir, session_id);
+    let Ok(ogg) = fs::read(&path) else {
+        return false;
+    };
+    let Ok(info) = verify_ogg_opus(&ogg) else {
+        return false;
+    };
+    if info.frames == 0 {
+        return false;
+    }
+    let receipt = receipt_path_for(&path);
+    let Ok(parsed) = load_receipt(device_id, session_id, &ogg, Some(receipt.as_path())) else {
+        return false;
+    };
+    parsed.raw_len == file_size
 }
 
 pub fn device_row(hit: &ScanHit) -> Option<DeviceRow> {
@@ -251,5 +301,41 @@ fn clean_error(msg: &str) -> String {
         "device error".into()
     } else {
         msg.to_string()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::write_receipt;
+    use plaud_core::ogg::pack_ogg_opus;
+    use tempfile::tempdir;
+
+    fn frames(n: usize) -> Vec<u8> {
+        vec![0x11; n * 80]
+    }
+
+    #[test]
+    fn saved_requires_verified_ogg_and_matching_receipt() {
+        let dir = tempdir().unwrap();
+        let ogg = pack_ogg_opus(&frames(2)).unwrap();
+        let path = dir.path().join("7.ogg");
+        fs::write(&path, &ogg).unwrap();
+        write_receipt(&path, "dev-a", 7, 160, &ogg).unwrap();
+        assert!(local_backup_saved(dir.path(), "dev-a", 7, 160));
+        assert!(!local_backup_saved(dir.path(), "dev-b", 7, 160));
+        assert!(!local_backup_saved(dir.path(), "dev-a", 7, 80));
+    }
+
+    #[test]
+    fn truncated_ogg_or_missing_receipt_is_not_saved() {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("7.ogg");
+        fs::write(&path, b"OggS truncated").unwrap();
+        assert!(!local_backup_saved(dir.path(), "dev-a", 7, 160));
+
+        let ogg = pack_ogg_opus(&frames(2)).unwrap();
+        fs::write(&path, &ogg).unwrap();
+        assert!(!local_backup_saved(dir.path(), "dev-a", 7, 160));
     }
 }

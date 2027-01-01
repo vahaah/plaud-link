@@ -18,6 +18,7 @@ use ratatui::Terminal;
 use state::{apply_worker, initial_cmds, reduce, Action, AppState, Cmd};
 use std::io::{self, stdout, IsTerminal, Stdout};
 use std::path::PathBuf;
+use std::sync::atomic::Ordering;
 use std::sync::mpsc::{Receiver, Sender};
 use std::time::Duration;
 use worker::spawn_ble_worker;
@@ -29,12 +30,13 @@ struct TerminalGuard;
 impl TerminalGuard {
     fn enter() -> Result<(Self, Terminal<CrosstermBackend<Stdout>>)> {
         enable_raw_mode()?;
+        let guard = Self;
         let mut out = stdout();
         execute!(out, EnterAlternateScreen)?;
         let backend = CrosstermBackend::new(out);
         let mut terminal = Terminal::new(backend)?;
         terminal.hide_cursor()?;
-        Ok((Self, terminal))
+        Ok((guard, terminal))
     }
 }
 
@@ -63,14 +65,18 @@ pub fn run(device: Option<String>, out_dir: PathBuf, debug: bool) -> Result<()> 
         return Err(anyhow!("tui requires an interactive terminal"));
     }
     install_panic_hook();
-    let (cmd_tx, evt_rx) = spawn_ble_worker(out_dir.clone(), debug)?;
+    let (cmd_tx, evt_rx, worker, cancel) = spawn_ble_worker(out_dir.clone(), debug)?;
     let mut state = AppState::new(out_dir, device);
     for cmd in initial_cmds(&state) {
         let _ = cmd_tx.send(cmd);
     }
-    let (_guard, mut terminal) = TerminalGuard::enter()?;
-    let result = event_loop(&mut terminal, &mut state, &cmd_tx, &evt_rx);
+    let result = match TerminalGuard::enter() {
+        Ok((_guard, mut terminal)) => event_loop(&mut terminal, &mut state, &cmd_tx, &evt_rx),
+        Err(e) => Err(e),
+    };
+    cancel.store(true, Ordering::SeqCst);
     let _ = cmd_tx.send(Cmd::Shutdown);
+    let _ = worker.join();
     result
 }
 

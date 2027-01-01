@@ -17,6 +17,7 @@ use plaud_core::protocol_v20::{ProtocolV20, V20State};
 use plaud_core::transfer::{IngestOutcome, TransferBuffer};
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use crate::part::{self, PartSink};
 use crate::v20::{flush_writes, handshake_v20, next_command_frame, next_frame};
@@ -120,7 +121,19 @@ impl LiveSession {
         session_id: u32,
         file_size: Option<u32>,
         out_path: &Path,
+        progress: Option<ProgressFn<'_>>,
+    ) -> Result<String> {
+        self.pull_with_cancel(transport, session_id, file_size, out_path, progress, None)
+    }
+
+    pub fn pull_with_cancel(
+        &mut self,
+        transport: &mut impl Transport,
+        session_id: u32,
+        file_size: Option<u32>,
+        out_path: &Path,
         mut progress: Option<ProgressFn<'_>>,
+        cancel: Option<&AtomicBool>,
     ) -> Result<String> {
         if let Some(parent) = out_path.parent() {
             if !parent.as_os_str().is_empty() {
@@ -169,6 +182,7 @@ impl LiveSession {
             &mut sink,
             &mut buf,
             &mut progress,
+            cancel,
         )?;
         if !saw_stop {
             self.drain_transfer_end(transport)?;
@@ -282,6 +296,7 @@ impl LiveSession {
         Ok(())
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn pull_resilient(
         &mut self,
         transport: &mut impl Transport,
@@ -290,13 +305,26 @@ impl LiveSession {
         sink: &mut PartSink,
         buf: &mut TransferBuffer,
         progress: &mut Option<ProgressFn<'_>>,
+        cancel: Option<&AtomicBool>,
     ) -> Result<bool> {
         let mut no_progress = 0u32;
         loop {
+            if cancelled(cancel) {
+                self.send_sync_stop(transport)?;
+                let _ = self.wait_stop_rsp(transport);
+                return Err(anyhow!("pull cancelled"));
+            }
             let start_pos = buf.last_position();
             self.send_sync_start(transport, session_id, start_pos, file_size)?;
-            match self.recv_sync_window(transport, session_id, file_size, sink, buf, progress)? {
+            match self.recv_sync_window(
+                transport, session_id, file_size, sink, buf, progress, cancel,
+            )? {
                 SyncWindow::Done { saw_stop } => return Ok(saw_stop),
+                SyncWindow::Cancelled => {
+                    self.send_sync_stop(transport)?;
+                    let _ = self.wait_stop_rsp(transport);
+                    return Err(anyhow!("pull cancelled"));
+                }
                 SyncWindow::Gap => {
                     self.send_sync_stop(transport)?;
                     self.wait_stop_rsp(transport)?;
@@ -358,6 +386,7 @@ impl LiveSession {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn recv_sync_window(
         &mut self,
         transport: &mut impl Transport,
@@ -366,8 +395,12 @@ impl LiveSession {
         sink: &mut PartSink,
         buf: &mut TransferBuffer,
         progress: &mut Option<ProgressFn<'_>>,
+        cancel: Option<&AtomicBool>,
     ) -> Result<SyncWindow> {
         loop {
+            if cancelled(cancel) {
+                return Ok(SyncWindow::Cancelled);
+            }
             let pkt = self
                 .next_plain(transport)
                 .map_err(|_| anyhow!("transfer interrupted"))?;
@@ -414,6 +447,11 @@ impl LiveSession {
 enum SyncWindow {
     Done { saw_stop: bool },
     Gap,
+    Cancelled,
+}
+
+fn cancelled(cancel: Option<&AtomicBool>) -> bool {
+    cancel.is_some_and(|flag| flag.load(Ordering::SeqCst))
 }
 
 fn handshake_v10<S: CredentialStore>(
