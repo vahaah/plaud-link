@@ -16,7 +16,7 @@ fn raw_frames(n: usize) -> Vec<u8> {
 fn scan_lists_model_and_port_version_without_serial() {
     let mut device = FakeDevice::new(raw_frames(2), 7);
     let lines = scan_lines(&mut device).unwrap();
-    assert_eq!(lines, vec!["model=NB-100 portVersion=10"]);
+    assert_eq!(lines, vec!["id=fake-nb100 model=NB-100 portVersion=10"]);
     assert!(!lines[0].contains("SYNTH001"));
 }
 
@@ -77,7 +77,7 @@ fn delete_without_confirmation_sends_no_cmd30() {
     let mut device = FakeDevice::new(raw_frames(1), 7);
     let mut store = MemoryKeychain::new();
     pair(&mut device, &mut store, "fake-nb100", token()).unwrap();
-    let msg = delete(&mut device, &store, "fake-nb100", 7, false, None).unwrap();
+    let msg = delete(&mut device, &store, "fake-nb100", 7, false, None, None).unwrap();
     assert!(msg.contains("--yes"));
     assert!(!device.sent_cmd(30));
 }

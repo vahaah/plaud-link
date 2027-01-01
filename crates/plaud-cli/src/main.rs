@@ -91,10 +91,15 @@ fn main() -> Result<()> {
             yes,
             ogg,
         } => {
-            let bytes = match ogg {
+            let bytes = match ogg.as_ref() {
                 Some(p) => Some(std::fs::read(p)?),
                 None => None,
             };
+            let receipt = ogg.as_ref().map(|p| {
+                let mut r = p.as_os_str().to_os_string();
+                r.push(".receipt");
+                PathBuf::from(r)
+            });
             println!(
                 "{}",
                 delete(
@@ -103,7 +108,8 @@ fn main() -> Result<()> {
                     &device,
                     session,
                     yes,
-                    bytes.as_deref()
+                    bytes.as_deref(),
+                    receipt.as_deref()
                 )?
             );
         }

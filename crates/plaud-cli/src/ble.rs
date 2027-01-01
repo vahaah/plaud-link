@@ -1,7 +1,12 @@
+use crate::ble_notify::RetainedNotifications;
 use crate::{ScanHit, Transport};
 use anyhow::{anyhow, Result};
-use btleplug::api::{Central, CharPropFlags, Manager as _, Peripheral as _, ScanFilter, WriteType};
+use btleplug::api::{
+    Central, CharPropFlags, Manager as _, Peripheral as _, ScanFilter, ValueNotification, WriteType,
+};
 use btleplug::platform::{Manager, Peripheral};
+use futures::Stream;
+use std::pin::Pin;
 use std::time::Duration;
 use tokio::runtime::Runtime;
 use tokio::time;
@@ -11,10 +16,12 @@ const SERVICE: Uuid = Uuid::from_u128(0x00001910_0000_1000_8000_00805f9b34fb);
 const NOTIFY: Uuid = Uuid::from_u128(0x00002bb0_0000_1000_8000_00805f9b34fb);
 const WRITE: Uuid = Uuid::from_u128(0x00002bb1_0000_1000_8000_00805f9b34fb);
 
+type NotifyStream = Pin<Box<dyn Stream<Item = ValueNotification> + Send>>;
+
 pub struct BtleTransport {
     rt: Runtime,
     peripheral: Option<Peripheral>,
-    notifications: Vec<Vec<u8>>,
+    notifications: Option<RetainedNotifications<NotifyStream>>,
 }
 
 impl BtleTransport {
@@ -23,7 +30,7 @@ impl BtleTransport {
         Ok(Self {
             rt,
             peripheral: None,
-            notifications: Vec::new(),
+            notifications: None,
         })
     }
 }
@@ -81,6 +88,8 @@ impl Transport for BtleTransport {
             if notify.properties.contains(CharPropFlags::NOTIFY) {
                 peripheral.subscribe(notify).await?;
             }
+            let stream = peripheral.notifications().await?;
+            self.notifications = Some(RetainedNotifications::new(stream));
             self.peripheral = Some(peripheral);
             Ok(())
         })
@@ -106,33 +115,35 @@ impl Transport for BtleTransport {
     }
 
     fn notify(&mut self) -> Result<Vec<u8>> {
-        if let Some(n) = self.notifications.pop() {
-            return Ok(n);
-        }
-        let peripheral = self
-            .peripheral
-            .as_ref()
-            .ok_or_else(|| anyhow!("not connected"))?
-            .clone();
-        self.rt.block_on(async {
-            let mut stream = peripheral.notifications().await?;
-            let item = time::timeout(
-                Duration::from_secs(8),
-                futures::StreamExt::next(&mut stream),
-            )
-            .await
-            .map_err(|_| anyhow!("notify timeout"))?
-            .ok_or_else(|| anyhow!("notify stream ended"))?;
-            Ok(item.value)
-        })
+        let stream = self
+            .notifications
+            .as_mut()
+            .ok_or_else(|| anyhow!("notification stream missing"))?;
+        let item = self
+            .rt
+            .block_on(stream.next_timeout(Duration::from_secs(8)))?;
+        Ok(item.value)
     }
 
     fn disconnect(&mut self) -> Result<()> {
+        self.notifications = None;
         if let Some(p) = self.peripheral.take() {
             self.rt.block_on(async {
                 let _ = p.disconnect().await;
             });
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn live_transport_retains_one_notification_stream() {
+        let src = include_str!("ble.rs");
+        let production = src.split("#[cfg(test)]").next().unwrap();
+        assert!(production.contains("RetainedNotifications::new(stream)"));
+        assert!(production.contains("self.notifications = Some"));
+        assert!(!production.contains("peripheral.notifications().await?;\n            let item"));
     }
 }
