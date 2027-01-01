@@ -331,7 +331,8 @@ pub fn decode_list_response_v20(bytes: &[u8]) -> Result<Vec<RecordingEntry>> {
         } else {
             0
         };
-        if count == 0 || entry_size != 0 {
+        let empty_v20 = count == 0 && frame.payload.len() == 8;
+        if empty_v20 || entry_size != 0 {
             let mut entries = Vec::with_capacity(count);
             let mut off = 8;
             for _ in 0..count {

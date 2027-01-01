@@ -240,6 +240,14 @@ fn protocol_v20_pem_and_sn_sign_parsers() {
     let hexed = "ab".repeat(256);
     let parsed = parse_sn_sign(hexed.as_bytes()).unwrap();
     assert_eq!(parsed.expose(), vec![0xABu8; 256]);
+    let raw = {
+        let mut bytes = vec![0xFFu8; 256];
+        bytes[0] = 0x20;
+        bytes[255] = 0x0A;
+        bytes
+    };
+    let parsed_raw = parse_sn_sign(&raw).unwrap();
+    assert_eq!(parsed_raw.expose(), raw.as_slice());
     let store_debug = format!("{:?}", MemoryCredentialStore::new());
     assert!(store_debug.contains("redacted"));
 }
@@ -253,6 +261,18 @@ fn protocol_v20_list_decoder_reads_timestamp_layout() {
     let entries = decode_list_response_v20(&encoded).unwrap();
     assert_eq!(entries[0].session_id, 7);
     assert_eq!(entries[0].file_size, 160);
+
+    let empty = encode_list_response_v20(&[]);
+    assert!(decode_list_response_v20(&empty).unwrap().is_empty());
+
+    let legacy = plaud_core::command::encode_list_response(&[RecordingEntry {
+        session_id: 7,
+        file_size: 160,
+    }]);
+    let fallback = decode_list_response_v20(&legacy).unwrap();
+    assert_eq!(fallback.len(), 1);
+    assert_eq!(fallback[0].session_id, 7);
+    assert_eq!(fallback[0].file_size, 160);
 }
 
 proptest! {

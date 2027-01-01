@@ -296,12 +296,14 @@ pub fn v20_private_key_store_key(device_key: &str) -> String {
 }
 
 pub fn parse_sn_sign(input: &[u8]) -> Result<SecretBytes> {
-    let trimmed = trim_ascii(input);
-    if trimmed.is_empty() {
+    if input.is_empty() {
         return Err(Error::CredentialMissing);
     }
-    if let Ok(text) = std::str::from_utf8(trimmed) {
+    if let Ok(text) = std::str::from_utf8(input) {
         let compact: String = text.chars().filter(|c| !c.is_whitespace()).collect();
+        if compact.is_empty() {
+            return Err(Error::CredentialMissing);
+        }
         if compact.len() >= 2
             && compact.len() % 2 == 0
             && compact.chars().all(|c| c.is_ascii_hexdigit())
@@ -318,7 +320,7 @@ pub fn parse_sn_sign(input: &[u8]) -> Result<SecretBytes> {
             }
         }
     }
-    Ok(SecretBytes::new(trimmed.to_vec()))
+    Ok(SecretBytes::new(input.to_vec()))
 }
 
 pub fn parse_private_key_pem(pem: &str) -> Result<PrivateKey> {
@@ -337,18 +339,6 @@ pub fn public_key_pem(private: &PrivateKey) -> Result<String> {
         .to_public_key()
         .to_pkcs1_pem(LineEnding::LF)
         .map_err(|_| Error::Crypto)
-}
-
-fn trim_ascii(input: &[u8]) -> &[u8] {
-    let mut start = 0;
-    let mut end = input.len();
-    while start < end && input[start].is_ascii_whitespace() {
-        start += 1;
-    }
-    while end > start && input[end - 1].is_ascii_whitespace() {
-        end -= 1;
-    }
-    &input[start..end]
 }
 
 fn decode_base64(input: &str) -> Option<Vec<u8>> {
