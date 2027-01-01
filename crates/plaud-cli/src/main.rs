@@ -78,10 +78,12 @@ enum Commands {
         device: String,
         #[arg(long)]
         session: u32,
+        /// Listed recording size. When omitted, `pull` reads it from the device list.
         #[arg(long)]
-        size: u32,
+        size: Option<u32>,
+        /// Output Ogg path. Defaults to `./<session>.ogg`.
         #[arg(long)]
-        out: PathBuf,
+        out: Option<PathBuf>,
         #[arg(long)]
         protocol: Option<String>,
     },
@@ -233,6 +235,7 @@ fn run_script_command(debug: bool, command: Commands) -> Result<()> {
             protocol,
         } => {
             let kind = parse_protocol_override(protocol.as_deref())?;
+            let out = out.unwrap_or_else(|| PathBuf::from(format!("./{session}.ogg")));
             println!(
                 "{}",
                 pull_with_protocol(&mut transport, &store, &device, session, size, &out, kind)?

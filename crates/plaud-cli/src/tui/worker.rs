@@ -166,7 +166,13 @@ where
                     filename: filename.clone(),
                 });
             };
-            live.pull(transport, session_id, size, &path, Some(&mut progress))?;
+            live.pull(
+                transport,
+                session_id,
+                Some(size),
+                &path,
+                Some(&mut progress),
+            )?;
             let _ = evt_tx.send(WorkerEvent::PullDone {
                 session_id,
                 path: path.display().to_string(),

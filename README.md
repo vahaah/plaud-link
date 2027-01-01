@@ -124,7 +124,7 @@ The package entry points are `packages/plaud-wasm/pkg/plaud_wasm.js` and `plaud_
 
 ## Usage
 
-Live commands need a Bluetooth adapter and a recorder that is advertising. Device ids come from `scan`. Replace the placeholders below with those values. `--size` is the `size=` field from `list`.
+Live commands need a Bluetooth adapter and a recorder that is advertising. Device ids come from `scan`. Replace the placeholders below with those values. `pull --size` is optional; when omitted, the CLI reads the listed length for `--session`.
 
 ### `plaud-cli`
 
@@ -227,12 +227,15 @@ plaud-cli list --device <device-id>
 #### Pull, resume, receipts
 
 ```bash
+plaud-cli pull --device <device-id> --session <session>
 plaud-cli pull --device <device-id> --session <session> --size <size> --out rec.ogg
 ```
 
-`pull` lists recordings first and refuses a `--size` that does not match the listed length. Bytes append to `rec.ogg.part`. Metadata in `rec.ogg.part.meta` binds the partial to the device id, session, and size. A partial from another device or session is refused.
+`pull` lists recordings on the same BLE session. When `--size` is omitted, the listed length for `--session` is used; a missing session is an error. When `--size` is present, it must match the listed length. When `--out` is omitted, the file is `./<session>.ogg`. Bytes append to `<out>.part`. Metadata in `<out>.part.meta` binds the partial to the device id, session, and size. A partial from another device or session is refused.
 
-If Bluetooth drops, run the same command again. Resume starts at the current `.part` length (`lastPosition` on CMD 28). On ProtocolV10 success the CLI packs verified Ogg Opus to `rec.ogg`. On ProtocolV20 the `.part` holds the `PLAUD.AI` container; after the listed size arrives the CLI decrypts it with the keychain RSA private key, verifies Ogg Opus CRCs and structure, then writes `rec.ogg`. Both paths write `rec.ogg.receipt`, remove the `.part` files, send CMD 29 (stop transfer), and print `wrote rec.ogg`. Pull never sends CMD 30. The recording stays on the device.
+A duplicate notify (`offset` behind the current position) is ignored. A dropped-packet gap (`offset` ahead of the current position) sends CMD 29, waits for the stop reply, and restarts CMD 28 from the current position on the same connection, up to 3 consecutive no-progress restarts. A CMD 28 reply with status `> 0` fails with `device refused sync, status=...`.
+
+If Bluetooth drops, run the same command again. Resume starts at the current `.part` length (`lastPosition` on CMD 28). On ProtocolV10 success the CLI packs verified Ogg Opus to the output path. On ProtocolV20 the `.part` holds the `PLAUD.AI` container; after the listed size arrives the CLI decrypts it with the keychain RSA private key, verifies Ogg Opus CRCs and structure, then writes the Ogg file. Both paths write `<out>.receipt`, remove the `.part` files, send CMD 29 (stop transfer), and print `wrote <out>`. Pull never sends CMD 30. The recording stays on the device.
 
 Receipt format:
 

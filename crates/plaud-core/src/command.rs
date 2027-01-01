@@ -11,6 +11,12 @@ pub const CMD_LIST: u16 = 26;
 pub const CMD_PULL: u16 = 28;
 pub const CMD_STOP: u16 = 29;
 pub const CMD_DELETE: u16 = 30;
+/// CMD 28 start/resume a file sync.
+pub const CMD_SYNC_FILE_START: u16 = CMD_PULL;
+/// CMD 29 stop a file sync. Never a delete.
+pub const CMD_SYNC_FILE_STOP: u16 = CMD_STOP;
+/// Device reply after CMD 29. Same numeric id as delete; pull never sends this.
+pub const CMD_SYNC_FILE_STOP_RSP: u16 = 30;
 pub const CMD_PRE_HANDSHAKE: u16 = 65040;
 pub const CMD_PRE_HANDSHAKE_CNF: u16 = 65041;
 pub const CMD_RSA_PUBLIC_KEY: u16 = 65042;
@@ -371,4 +377,26 @@ pub fn encode_list_response(entries: &[RecordingEntry]) -> Vec<u8> {
         payload.extend_from_slice(&e.file_size.to_le_bytes());
     }
     encode_command(CMD_LIST, &payload)
+}
+
+/// Status byte of a CMD 28 reply: `payload.get(4)` / frame index 7.
+pub fn decode_sync_start_status(bytes: &[u8]) -> Result<u8> {
+    let frame = decode_frame(bytes)?;
+    if frame.command != CMD_SYNC_FILE_START {
+        return Err(Error::InvalidFrame);
+    }
+    frame
+        .payload
+        .get(4)
+        .copied()
+        .or_else(|| bytes.get(7).copied())
+        .ok_or(Error::Truncated)
+}
+
+pub fn sync_start_refused(bytes: &[u8]) -> Result<()> {
+    let status = decode_sync_start_status(bytes)?;
+    if status > 0 {
+        return Err(Error::SyncRefused(status));
+    }
+    Ok(())
 }

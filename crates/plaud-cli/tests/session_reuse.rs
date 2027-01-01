@@ -40,7 +40,7 @@ fn v10_session_reuses_one_handshake_for_status_list_pull() {
     live.pull(
         &mut device,
         7,
-        240,
+        Some(240),
         &out,
         Some(&mut |p| {
             seen = p.transferred;
@@ -86,7 +86,7 @@ fn v20_session_reuses_one_handshake_for_status_list_pull() {
     assert_eq!(list[0].file_size, container.len() as u32);
     let dir = tempdir().unwrap();
     let out = dir.path().join("7.ogg");
-    live.pull(&mut device, 7, container.len() as u32, &out, None)
+    live.pull(&mut device, 7, Some(container.len() as u32), &out, None)
         .unwrap();
     verify_ogg_opus(&fs::read(&out).unwrap()).unwrap();
     live.list(&mut device).unwrap();

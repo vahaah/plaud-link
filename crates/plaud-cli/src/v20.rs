@@ -192,7 +192,7 @@ pub fn pull_v20<S: CredentialStore>(
         store,
         device_id,
         session_id,
-        file_size,
+        Some(file_size),
         out_path,
         Some(plaud_core::protocol::ProtocolKind::V20),
     )
@@ -252,6 +252,9 @@ pub struct FakeDeviceV20 {
     pub recording_active: bool,
     notify_count: usize,
     pub connect_count: usize,
+    pub drop_offset: Option<u32>,
+    pub refuse_sync: bool,
+    dropped_once: bool,
     require_public_key: bool,
     public: PublicKey,
     sn_chunks: Vec<Vec<u8>>,
@@ -286,6 +289,9 @@ impl FakeDeviceV20 {
             recording_active: false,
             notify_count: 0,
             connect_count: 0,
+            drop_offset: None,
+            refuse_sync: false,
+            dropped_once: false,
             require_public_key: false,
             public,
             sn_chunks: Vec::new(),
@@ -396,6 +402,13 @@ impl FakeDeviceV20 {
                 last_position,
                 file_size: _,
             } => {
+                let status = if self.refuse_sync { 1 } else { 0 };
+                let mut reply = session_id.to_le_bytes().to_vec();
+                reply.push(status);
+                self.encrypt_notify(&encode_command(28, &reply));
+                if self.refuse_sync {
+                    return Ok(());
+                }
                 let data = self
                     .recordings
                     .get(&session_id)
@@ -404,6 +417,11 @@ impl FakeDeviceV20 {
                 let mut offset = last_position as usize;
                 while offset < data.len() {
                     let end = (offset + 80).min(data.len());
+                    if self.drop_offset == Some(offset as u32) && !self.dropped_once {
+                        self.dropped_once = true;
+                        offset = end;
+                        continue;
+                    }
                     let pkt =
                         plaud_core::frame::encode_data_packet(&plaud_core::frame::DataPacket {
                             session_id,
@@ -418,7 +436,10 @@ impl FakeDeviceV20 {
                 tail.extend_from_slice(&0u16.to_le_bytes());
                 self.encrypt_notify(&encode_command(29, &tail));
             }
-            Command::Stop | Command::Delete { .. } | Command::Depair { .. } | Command::Storage => {}
+            Command::Stop => {
+                self.encrypt_notify(&encode_command(30, &0u32.to_le_bytes()));
+            }
+            Command::Delete { .. } | Command::Depair { .. } | Command::Storage => {}
             Command::SettingsRead { .. } | Command::SettingsWrite { .. } => {}
         }
         Ok(())

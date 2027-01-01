@@ -6,14 +6,15 @@
 use anyhow::{anyhow, Result};
 use plaud_core::command::{
     decode_handshake_response, decode_list_response, decode_list_response_v20,
-    decode_status_response, Command, RecordingEntry, StatusResponse, CMD_LIST, CMD_STATUS,
+    decode_status_response, sync_start_refused, Command, RecordingEntry, StatusResponse, CMD_LIST,
+    CMD_STATUS, CMD_SYNC_FILE_START, CMD_SYNC_FILE_STOP, CMD_SYNC_FILE_STOP_RSP,
 };
 use plaud_core::credentials::CredentialStore;
 use plaud_core::ogg::verify_ogg_opus;
 use plaud_core::protocol::ProtocolKind;
 use plaud_core::protocol_v10::token_from_secret;
 use plaud_core::protocol_v20::{ProtocolV20, V20State};
-use plaud_core::transfer::TransferBuffer;
+use plaud_core::transfer::{IngestOutcome, TransferBuffer};
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -117,7 +118,7 @@ impl LiveSession {
         &mut self,
         transport: &mut impl Transport,
         session_id: u32,
-        file_size: u32,
+        file_size: Option<u32>,
         out_path: &Path,
         mut progress: Option<ProgressFn<'_>>,
     ) -> Result<String> {
@@ -132,11 +133,15 @@ impl LiveSession {
             .find(|e| e.session_id == session_id)
             .map(|e| e.file_size)
             .ok_or_else(|| anyhow!("session {session_id} is not listed on the device"))?;
-        if listed_size != file_size {
-            return Err(anyhow!(
-                "requested size {file_size} does not match listed recording size {listed_size}"
-            ));
-        }
+        let file_size = match file_size {
+            Some(requested) if requested != listed_size => {
+                return Err(anyhow!(
+                    "requested size {requested} does not match listed recording size {listed_size}"
+                ));
+            }
+            Some(requested) => requested,
+            None => listed_size,
+        };
         let part = part_path(out_path);
         if let Some((meta_device, meta_session, meta_size)) = part::read_meta(&part)? {
             if meta_device != self.device_id || meta_session != session_id || meta_size != file_size
@@ -157,27 +162,14 @@ impl LiveSession {
         report_progress(&mut progress, session_id, last, file_size);
         let mut buf =
             TransferBuffer::new(session_id, file_size, partial).map_err(|e| anyhow!(e))?;
-        let saw_stop = if self.v20.is_some() {
-            self.pull_v20_body(
-                transport,
-                session_id,
-                file_size,
-                last,
-                &mut sink,
-                &mut buf,
-                &mut progress,
-            )?
-        } else {
-            self.pull_v10_body(
-                transport,
-                session_id,
-                file_size,
-                last,
-                &mut sink,
-                &mut buf,
-                &mut progress,
-            )?
-        };
+        let saw_stop = self.pull_resilient(
+            transport,
+            session_id,
+            file_size,
+            &mut sink,
+            &mut buf,
+            &mut progress,
+        )?;
         if !saw_stop {
             self.drain_transfer_end(transport)?;
         }
@@ -195,6 +187,7 @@ impl LiveSession {
         let _ = fs::remove_file(&part);
         let _ = fs::remove_file(part::meta_path(&part));
         self.stop_transfer(transport)?;
+        self.wait_stop_rsp(transport)?;
         report_progress(&mut progress, session_id, file_size, file_size);
         Ok(format!("wrote {}", out_path.display()))
     }
@@ -289,72 +282,138 @@ impl LiveSession {
         Ok(())
     }
 
-    #[allow(clippy::too_many_arguments)]
-    fn pull_v10_body(
+    fn pull_resilient(
         &mut self,
         transport: &mut impl Transport,
         session_id: u32,
         file_size: u32,
-        last: u32,
         sink: &mut PartSink,
         buf: &mut TransferBuffer,
         progress: &mut Option<ProgressFn<'_>>,
     ) -> Result<bool> {
-        transport.write(
-            &Command::Pull {
-                session_id,
-                last_position: last,
-                file_size,
-            }
-            .encode(),
-        )?;
+        let mut no_progress = 0u32;
         loop {
-            let pkt = transport
-                .notify()
-                .map_err(|_| anyhow!("transfer interrupted"))?;
-            if pkt.len() >= 3 && pkt[0] == 1 {
-                let cmd = u16::from_le_bytes([pkt[1], pkt[2]]);
-                if cmd == 29 {
-                    return Ok(true);
+            let start_pos = buf.last_position();
+            self.send_sync_start(transport, session_id, start_pos, file_size)?;
+            match self.recv_sync_window(transport, session_id, file_size, sink, buf, progress)? {
+                SyncWindow::Done { saw_stop } => return Ok(saw_stop),
+                SyncWindow::Gap => {
+                    self.send_sync_stop(transport)?;
+                    self.wait_stop_rsp(transport)?;
+                    if buf.last_position() == start_pos {
+                        no_progress += 1;
+                        if no_progress > 3 {
+                            return Err(anyhow!(
+                                "transfer gap recovery made no progress after 3 restarts: expected_offset={} expected_size={file_size}",
+                                buf.last_position()
+                            ));
+                        }
+                    } else {
+                        no_progress = 0;
+                    }
                 }
-                continue;
-            }
-            ingest_packet(sink, buf, &pkt, session_id, file_size, progress)?;
-            if buf.last_position() >= file_size {
-                return Ok(false);
             }
         }
     }
 
-    #[allow(clippy::too_many_arguments)]
-    fn pull_v20_body(
+    fn send_sync_start(
+        &mut self,
+        transport: &mut impl Transport,
+        session_id: u32,
+        last_position: u32,
+        file_size: u32,
+    ) -> Result<()> {
+        if let Some(sm) = self.v20.as_mut() {
+            sm.start_pull(session_id, last_position, file_size)
+                .map_err(|e| anyhow!(e))?;
+            flush_writes(transport, sm)?;
+            return Ok(());
+        }
+        transport.write(
+            &Command::Pull {
+                session_id,
+                last_position,
+                file_size,
+            }
+            .encode(),
+        )
+    }
+
+    fn send_sync_stop(&mut self, transport: &mut impl Transport) -> Result<()> {
+        if let Some(sm) = self.v20.as_mut() {
+            if sm.state == V20State::Transferring {
+                sm.stop_transfer().map_err(|e| anyhow!(e))?;
+                flush_writes(transport, sm)?;
+            }
+            return Ok(());
+        }
+        transport.write(&Command::Stop.encode())
+    }
+
+    fn next_plain(&mut self, transport: &mut impl Transport) -> Result<Vec<u8>> {
+        if let Some(sm) = self.v20.as_mut() {
+            next_frame(transport, sm)
+        } else {
+            transport.notify()
+        }
+    }
+
+    fn recv_sync_window(
         &mut self,
         transport: &mut impl Transport,
         session_id: u32,
         file_size: u32,
-        last: u32,
         sink: &mut PartSink,
         buf: &mut TransferBuffer,
         progress: &mut Option<ProgressFn<'_>>,
-    ) -> Result<bool> {
-        let sm = self.v20.as_mut().expect("v20 session");
-        sm.start_pull(session_id, last, file_size)
-            .map_err(|e| anyhow!(e))?;
+    ) -> Result<SyncWindow> {
         loop {
-            let pkt = next_frame(transport, sm).map_err(|_| anyhow!("transfer interrupted"))?;
+            let pkt = self
+                .next_plain(transport)
+                .map_err(|_| anyhow!("transfer interrupted"))?;
             if pkt.len() >= 3 && pkt[0] == 1 {
                 let cmd = u16::from_le_bytes([pkt[1], pkt[2]]);
-                if cmd == 29 {
-                    return Ok(true);
+                if cmd == CMD_SYNC_FILE_START {
+                    sync_start_refused(&pkt).map_err(|e| anyhow!(e))?;
+                    continue;
+                }
+                if cmd == CMD_SYNC_FILE_STOP {
+                    return Ok(SyncWindow::Done { saw_stop: true });
                 }
                 continue;
             }
-            ingest_packet(sink, buf, &pkt, session_id, file_size, progress)?;
-            if buf.last_position() >= file_size {
-                return Ok(false);
+            match ingest_packet(sink, buf, &pkt, session_id, file_size, progress)? {
+                IngestOutcome::Gap { .. } => return Ok(SyncWindow::Gap),
+                IngestOutcome::Appended { done: true } => {
+                    return Ok(SyncWindow::Done { saw_stop: false });
+                }
+                IngestOutcome::Appended { done: false }
+                | IngestOutcome::Duplicate
+                | IngestOutcome::IgnoredSession => {}
             }
         }
     }
+
+    fn wait_stop_rsp(&mut self, transport: &mut impl Transport) -> Result<()> {
+        for _ in 0..16 {
+            let pkt = match self.next_plain(transport) {
+                Ok(p) => p,
+                Err(_) => return Ok(()),
+            };
+            if pkt.len() >= 3
+                && pkt[0] == 1
+                && u16::from_le_bytes([pkt[1], pkt[2]]) == CMD_SYNC_FILE_STOP_RSP
+            {
+                return Ok(());
+            }
+        }
+        Ok(())
+    }
+}
+
+enum SyncWindow {
+    Done { saw_stop: bool },
+    Gap,
 }
 
 fn handshake_v10<S: CredentialStore>(
@@ -385,15 +444,14 @@ fn ingest_packet(
     session_id: u32,
     file_size: u32,
     progress: &mut Option<ProgressFn<'_>>,
-) -> Result<()> {
+) -> Result<IngestOutcome> {
     let before = buf.bytes.len();
-    let done = buf.ingest(pkt).map_err(|e| anyhow!(e))?;
-    sink.append(&buf.bytes[before..])?;
-    report_progress(progress, session_id, buf.last_position(), file_size);
-    if done {
-        return Ok(());
+    let outcome = buf.ingest_outcome(pkt).map_err(|e| anyhow!(e))?;
+    if matches!(outcome, IngestOutcome::Appended { .. }) {
+        sink.append(&buf.bytes[before..])?;
+        report_progress(progress, session_id, buf.last_position(), file_size);
     }
-    Ok(())
+    Ok(outcome)
 }
 
 fn report_progress(

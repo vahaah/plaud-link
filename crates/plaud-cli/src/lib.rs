@@ -389,7 +389,13 @@ pub fn pull<S: CredentialStore>(
     out_path: &Path,
 ) -> Result<String> {
     pull_with_protocol(
-        transport, store, device_id, session_id, file_size, out_path, None,
+        transport,
+        store,
+        device_id,
+        session_id,
+        Some(file_size),
+        out_path,
+        None,
     )
 }
 
@@ -399,7 +405,7 @@ pub fn pull_with_protocol<S: CredentialStore>(
     store: &S,
     device_id: &str,
     session_id: u32,
-    file_size: u32,
+    file_size: Option<u32>,
     out_path: &Path,
     protocol: Option<ProtocolKind>,
 ) -> Result<String> {
@@ -510,6 +516,10 @@ pub struct FakeDevice {
     pub recording_active: bool,
     notify_count: usize,
     pub connect_count: usize,
+    pub drop_offset: Option<u32>,
+    pub retransmit_last: bool,
+    pub refuse_sync: bool,
+    dropped_once: bool,
 }
 
 impl FakeDevice {
@@ -534,6 +544,10 @@ impl FakeDevice {
             recording_active: false,
             notify_count: 0,
             connect_count: 0,
+            drop_offset: None,
+            retransmit_last: false,
+            refuse_sync: false,
+            dropped_once: false,
         }
     }
 
@@ -598,6 +612,13 @@ impl Transport for FakeDevice {
                 last_position,
                 file_size: _,
             } => {
+                let status = if self.refuse_sync { 1 } else { 0 };
+                let mut reply = session_id.to_le_bytes().to_vec();
+                reply.push(status);
+                self.notify_q.push(encode_command(28, &reply));
+                if self.refuse_sync {
+                    return Ok(());
+                }
                 let data = self
                     .recordings
                     .get(&session_id)
@@ -606,6 +627,11 @@ impl Transport for FakeDevice {
                 let mut offset = last_position as usize;
                 while offset < data.len() {
                     let end = (offset + 80).min(data.len());
+                    if self.drop_offset == Some(offset as u32) && !self.dropped_once {
+                        self.dropped_once = true;
+                        offset = end;
+                        continue;
+                    }
                     let pkt =
                         plaud_core::frame::encode_data_packet(&plaud_core::frame::DataPacket {
                             session_id,
@@ -613,6 +639,9 @@ impl Transport for FakeDevice {
                             data: data[offset..end].to_vec(),
                         })
                         .map_err(|e| anyhow!(e))?;
+                    if self.retransmit_last {
+                        self.notify_q.push(pkt.clone());
+                    }
                     self.notify_q.push(pkt);
                     offset = end;
                 }
@@ -620,7 +649,10 @@ impl Transport for FakeDevice {
                 tail.extend_from_slice(&0u16.to_le_bytes());
                 self.notify_q.push(encode_command(29, &tail));
             }
-            Command::Stop | Command::Delete { .. } | Command::Depair { .. } | Command::Storage => {}
+            Command::Stop => {
+                self.notify_q.push(encode_command(30, &0u32.to_le_bytes()));
+            }
+            Command::Delete { .. } | Command::Depair { .. } | Command::Storage => {}
             Command::SettingsRead { .. } | Command::SettingsWrite { .. } => {}
         }
         Ok(())
