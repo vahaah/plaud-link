@@ -12,9 +12,19 @@ use rsa::pkcs8::{EncodePrivateKey, LineEnding};
 use rsa::PrivateKey;
 use std::collections::VecDeque;
 
-const TOKEN: &str = "synth-user-token-value";
 const SERIAL_A: &str = "SYNTH001";
 const SERIAL_B: &str = "SYNTH002";
+const SUB: &str = "synthusersubject0000000000000001";
+
+fn encode_b64url(bytes: &[u8]) -> String {
+    base64::engine::general_purpose::URL_SAFE.encode(bytes)
+}
+
+fn synth_jwt() -> String {
+    let header = encode_b64url(br#"{"alg":"none","typ":"JWT"}"#);
+    let payload = encode_b64url(format!(r#"{{"sub":"{SUB}"}}"#).as_bytes());
+    format!("{header}.{payload}.sig")
+}
 
 struct ScriptedHttp {
     calls: Vec<String>,
@@ -68,7 +78,8 @@ impl HttpClient for ScriptedHttp {
         assert!(headers
             .iter()
             .any(|(k, v)| *k == "edit-from" && *v == "web"));
-        assert!(!body.contains(TOKEN));
+        assert!(!body.contains(&synth_jwt()));
+        assert!(!body.contains(SUB));
         self.calls.push(format!("POST {url}"));
         self.responses
             .pop_front()
@@ -169,7 +180,8 @@ fn bootstrap_keys_follows_minus_302_and_stores_keychain() {
     ]);
     let mut store = MemoryKeychain::new();
     let mut device = dummy_device(private);
-    let token = SecretBytes::new(TOKEN.as_bytes().to_vec());
+    let jwt = synth_jwt();
+    let token = SecretBytes::new(jwt.as_bytes().to_vec());
     let out = bootstrap_keys(
         &mut device,
         &mut store,
@@ -200,8 +212,11 @@ fn bootstrap_keys_follows_minus_302_and_stores_keychain() {
     parse_private_key_pem(std::str::from_utf8(stored_pem.expose()).unwrap()).unwrap();
     let parsed = plaud_core::protocol_v20::parse_sn_sign(stored_sn.expose()).unwrap();
     assert_eq!(parsed.expose(), sn_sign.as_slice());
-    let needles = leak_needles(TOKEN, SERIAL_A, &sn_sign, &pem);
+    let stored_bind = store.get("fake-nb100").unwrap().unwrap();
+    assert_eq!(stored_bind.expose(), SUB.as_bytes());
+    let needles = leak_needles(&jwt, SERIAL_A, &sn_sign, &pem);
     assert_no_leak(&out, &needles);
+    assert_no_leak(&out, &[SUB.as_bytes().to_vec()]);
 }
 
 #[test]
@@ -212,7 +227,8 @@ fn bootstrap_keys_rejects_non_plaud_regional_host() {
     )]);
     let mut store = MemoryKeychain::new();
     let mut device = dummy_device(private);
-    let token = SecretBytes::new(TOKEN.as_bytes().to_vec());
+    let jwt = synth_jwt();
+    let token = SecretBytes::new(jwt.as_bytes().to_vec());
     let err = bootstrap_keys(
         &mut device,
         &mut store,
@@ -229,8 +245,9 @@ fn bootstrap_keys_rejects_non_plaud_regional_host() {
         .get(&v20_sn_sign_store_key("fake-nb100"))
         .unwrap()
         .is_none());
-    let needles = leak_needles(TOKEN, SERIAL_A, &sn_sign, &pem);
+    let needles = leak_needles(&jwt, SERIAL_A, &sn_sign, &pem);
     assert_no_leak(&err, &needles);
+    assert_no_leak(&err, &[SUB.as_bytes().to_vec()]);
 }
 
 #[test]
@@ -251,7 +268,8 @@ fn bootstrap_keys_matches_scanned_serial_when_account_has_many() {
     ]);
     let mut store = MemoryKeychain::new();
     let mut device = dummy_device(private);
-    let token = SecretBytes::new(TOKEN.as_bytes().to_vec());
+    let jwt = synth_jwt();
+    let token = SecretBytes::new(jwt.as_bytes().to_vec());
     let out = bootstrap_keys(
         &mut device,
         &mut store,
@@ -263,9 +281,10 @@ fn bootstrap_keys_matches_scanned_serial_when_account_has_many() {
     .unwrap();
     assert_eq!(out, "provisioned");
     assert!(http.calls[1].contains("/device-app/device/sn-sign"));
-    let needles = leak_needles(TOKEN, SERIAL_A, &sn_sign, &pem);
+    let needles = leak_needles(&jwt, SERIAL_A, &sn_sign, &pem);
     assert_no_leak(&out, &needles);
     assert_no_leak(&out, &[SERIAL_B.as_bytes().to_vec()]);
+    assert_no_leak(&out, &[SUB.as_bytes().to_vec()]);
 }
 
 #[test]
@@ -276,7 +295,8 @@ fn bootstrap_keys_errors_never_include_secrets_or_serials() {
     ))]);
     let mut store = MemoryKeychain::new();
     let mut device = dummy_device(private);
-    let token = SecretBytes::new(TOKEN.as_bytes().to_vec());
+    let jwt = synth_jwt();
+    let token = SecretBytes::new(jwt.as_bytes().to_vec());
     let err = bootstrap_keys(
         &mut device,
         &mut store,
@@ -287,8 +307,9 @@ fn bootstrap_keys_errors_never_include_secrets_or_serials() {
     )
     .unwrap_err()
     .to_string();
-    let needles = leak_needles(TOKEN, SERIAL_A, &sn_sign, &pem);
+    let needles = leak_needles(&jwt, SERIAL_A, &sn_sign, &pem);
     assert_no_leak(&err, &needles);
     assert!(!err.contains(SERIAL_A));
-    assert!(!err.contains(TOKEN));
+    assert!(!err.contains(&jwt));
+    assert!(!err.contains(SUB));
 }

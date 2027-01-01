@@ -228,14 +228,50 @@ fn fernet_decrypt(token: &str) -> Result<Vec<u8>> {
         .map_err(|_| anyhow!("account response rejected"))
 }
 
-fn jwt_region_claim(token: &str) -> Option<String> {
+fn jwt_payload_value(token: &str) -> Option<Value> {
     let payload = token.split('.').nth(1)?;
     let bytes = decode_b64url(payload).ok()?;
-    let value: Value = serde_json::from_slice(&bytes).ok()?;
-    value
+    serde_json::from_slice(&bytes).ok()
+}
+
+fn jwt_region_claim(token: &str) -> Option<String> {
+    jwt_payload_value(token)?
         .get("region")
         .and_then(Value::as_str)
         .map(str::to_string)
+}
+
+fn jwt_sub_claim(token: &str) -> Option<String> {
+    jwt_payload_value(token)?
+        .get("sub")
+        .and_then(Value::as_str)
+        .map(str::to_string)
+}
+
+/// Trim `sub` and right-pad with `'0'` to the 32-byte BLE bind token.
+fn normalize_bind_token(sub: &str) -> Result<SecretBytes> {
+    let trimmed = sub.trim();
+    if trimmed.is_empty() {
+        return Err(anyhow!("missing user subject in token"));
+    }
+    if !trimmed.is_ascii() || trimmed.len() > 32 {
+        return Err(anyhow!("invalid user subject in token"));
+    }
+    let mut bytes = trimmed.as_bytes().to_vec();
+    if bytes.len() < 32 {
+        bytes.resize(32, b'0');
+    }
+    Ok(SecretBytes::new(bytes))
+}
+
+fn bind_token_from_user_token(token: &SecretBytes) -> Result<SecretBytes> {
+    let token_str =
+        std::str::from_utf8(token.expose()).map_err(|_| anyhow!("missing user token"))?;
+    let normalized = normalize_user_token(token_str)?;
+    let jwt =
+        std::str::from_utf8(normalized.expose()).map_err(|_| anyhow!("missing user token"))?;
+    let sub = jwt_sub_claim(jwt).ok_or_else(|| anyhow!("missing user subject in token"))?;
+    normalize_bind_token(&sub)
 }
 
 /// Map a JWT `region` claim to the matching Plaud API origin.
@@ -577,6 +613,7 @@ fn fetch_private_key(
 }
 
 /// Fetch `sn-sign` and an RSA private key for `--device` and store them in `store`.
+/// Also stores the JWT `sub` claim as the BLE bind token under `device_id`.
 /// Never writes secrets to disk and never returns secret or serial bytes.
 pub fn bootstrap_keys<S: CredentialStore>(
     transport: &mut impl Transport,
@@ -587,12 +624,16 @@ pub fn bootstrap_keys<S: CredentialStore>(
     api_base: &str,
 ) -> Result<String> {
     let api_base = validate_plaud_https_base(api_base)?;
+    // Resolve the bind token before any account fetch so a missing `sub`
+    // cannot leave `sn-sign` / private-key entries without a handshake secret.
+    let bind_token = bind_token_from_user_token(token)?;
     let headers = auth_headers(token)?;
     let (api_base, serials) = fetch_device_list(http, &api_base, &headers)?;
     let serial = select_serial(&serials, transport, device_id)?;
     let sn_sign = fetch_sn_sign(http, &api_base, &headers, &serial)?;
     let pem = fetch_private_key(http, &api_base, &headers)?;
     provision(store, device_id, &sn_sign, &pem)?;
+    store.put(device_id, bind_token).map_err(|e| anyhow!(e))?;
     Ok("provisioned".into())
 }
 
@@ -607,6 +648,7 @@ mod tests {
     use plaud_core::ogg::pack_ogg_opus;
     use plaud_core::protocol_v20::{
         encrypt_container, parse_private_key_pem, v20_private_key_store_key, v20_sn_sign_store_key,
+        ProtocolV20,
     };
     use rsa::pkcs8::{EncodePrivateKey, LineEnding};
     use rsa::PrivateKey;
@@ -771,6 +813,16 @@ mod tests {
         let payload = encode_b64url(format!(r#"{{"region":"{region}"}}"#).as_bytes());
         format!("{header}.{payload}.sig")
     }
+
+    fn jwt_with_sub(sub: &str) -> String {
+        let header = encode_b64url(br#"{"alg":"none","typ":"JWT"}"#);
+        let payload =
+            encode_b64url(format!(r#"{{"sub":"{sub}","region":"aws:eu-central-1"}}"#).as_bytes());
+        format!("{header}.{payload}.sig")
+    }
+
+    const SYNTH_SUB_32: &str = "synthusersubject0000000000000001";
+    const SYNTH_SUB_SHORT: &str = "synth-user-sub";
 
     fn synth_token_bytes(token: &str) -> SecretBytes {
         SecretBytes::new(token.as_bytes().to_vec())
@@ -952,7 +1004,8 @@ mod tests {
         };
         let mut store = MemoryKeychain::new();
         let mut device = FakeDeviceV20::new(container, 7, private);
-        let token = synth_token_bytes("synth-user-token-value");
+        let jwt = jwt_with_sub(SYNTH_SUB_32);
+        let token = synth_token_bytes(&jwt);
         let out = bootstrap_keys(
             &mut device,
             &mut store,
@@ -975,7 +1028,157 @@ mod tests {
         parse_private_key_pem(std::str::from_utf8(stored_pem.expose()).unwrap()).unwrap();
         let parsed = plaud_core::protocol_v20::parse_sn_sign(stored_sn.expose()).unwrap();
         assert_eq!(parsed.expose(), sn_sign.as_slice());
-        assert!(!out.contains("synth-user-token-value"));
+        assert!(!out.contains(&jwt));
+        assert!(!out.contains(SYNTH_SUB_32));
         assert!(!out.contains(SYNTH_SERIAL));
+    }
+
+    fn bootstrap_http(pem: &str, sn_sign: &[u8]) -> EncryptingHttp {
+        let b64 = |bytes: &[u8]| base64::engine::general_purpose::STANDARD.encode(bytes);
+        EncryptingHttp {
+            responses: vec![
+                encrypted_ok(&format!(
+                    r#"{{"status":0,"data_devices":[{{"sn":"{SYNTH_SERIAL}"}}]}}"#
+                )),
+                encrypted_ok(&format!(
+                    r#"{{"status":0,"data":{{"signature":{{"{SYNTH_SERIAL}":"{}"}}}}}}"#,
+                    b64(sn_sign)
+                )),
+                encrypted_ok(&format!(
+                    r#"{{"status":0,"data":{{"private_key_base64":"{}"}}}}"#,
+                    b64(pem.as_bytes())
+                )),
+            ]
+            .into(),
+            saw_web_headers: false,
+        }
+    }
+
+    fn dummy_v20(private: PrivateKey) -> FakeDeviceV20 {
+        let public = private.to_public_key();
+        let ogg = pack_ogg_opus(&[0xB8; 80]).unwrap();
+        let container = encrypt_container(&public, &[3u8; 32], &[4u8; 12], &ogg).unwrap();
+        FakeDeviceV20::new(container, 7, private)
+    }
+
+    #[test]
+    fn bootstrap_keys_stores_bind_token_so_load_credentials_succeeds() {
+        let private = PrivateKey::new(&mut getrandom::SysRng, 2048).unwrap();
+        let pem = private.to_pkcs8_pem(LineEnding::LF).unwrap().to_string();
+        let sn_sign = vec![0xFFu8; 256];
+        let mut http = bootstrap_http(&pem, &sn_sign);
+        let mut store = MemoryKeychain::new();
+        let mut device = dummy_v20(private);
+        let jwt = jwt_with_sub(SYNTH_SUB_32);
+        let token = synth_token_bytes(&jwt);
+        let out = bootstrap_keys(
+            &mut device,
+            &mut store,
+            &mut http,
+            "fake-nb100",
+            &token,
+            "https://api-euc1.plaud.ai",
+        )
+        .unwrap();
+        assert_eq!(out, "provisioned");
+        assert!(store
+            .get(&v20_sn_sign_store_key("fake-nb100"))
+            .unwrap()
+            .is_some());
+        assert!(store
+            .get(&v20_private_key_store_key("fake-nb100"))
+            .unwrap()
+            .is_some());
+        let stored_bind = store.get("fake-nb100").unwrap().unwrap();
+        assert_eq!(stored_bind.expose(), SYNTH_SUB_32.as_bytes());
+        ProtocolV20::new()
+            .load_credentials(&store, "fake-nb100")
+            .unwrap();
+        assert!(!out.contains(&jwt));
+        assert!(!out.contains(SYNTH_SUB_32));
+        assert!(!out.contains(SYNTH_SERIAL));
+    }
+
+    #[test]
+    fn bootstrap_keys_preserves_32_char_sub_and_pads_shorter_sub() {
+        assert_eq!(SYNTH_SUB_32.len(), 32);
+        assert!(SYNTH_SUB_SHORT.len() < 32);
+
+        let private = PrivateKey::new(&mut getrandom::SysRng, 2048).unwrap();
+        let pem = private.to_pkcs8_pem(LineEnding::LF).unwrap().to_string();
+        let sn_sign = vec![0xFFu8; 256];
+
+        let mut http = bootstrap_http(&pem, &sn_sign);
+        let mut store = MemoryKeychain::new();
+        let mut device = dummy_v20(private.clone());
+        let jwt32 = jwt_with_sub(SYNTH_SUB_32);
+        bootstrap_keys(
+            &mut device,
+            &mut store,
+            &mut http,
+            "fake-nb100",
+            &synth_token_bytes(&jwt32),
+            "https://api-euc1.plaud.ai",
+        )
+        .unwrap();
+        assert_eq!(
+            store.get("fake-nb100").unwrap().unwrap().expose(),
+            SYNTH_SUB_32.as_bytes()
+        );
+
+        let mut http = bootstrap_http(&pem, &sn_sign);
+        let mut store = MemoryKeychain::new();
+        let mut device = dummy_v20(private);
+        let jwt_short = jwt_with_sub(SYNTH_SUB_SHORT);
+        bootstrap_keys(
+            &mut device,
+            &mut store,
+            &mut http,
+            "fake-nb100",
+            &synth_token_bytes(&jwt_short),
+            "https://api-euc1.plaud.ai",
+        )
+        .unwrap();
+        let mut padded = SYNTH_SUB_SHORT.as_bytes().to_vec();
+        padded.resize(32, b'0');
+        assert_eq!(store.get("fake-nb100").unwrap().unwrap().expose(), padded);
+        ProtocolV20::new()
+            .load_credentials(&store, "fake-nb100")
+            .unwrap();
+    }
+
+    #[test]
+    fn bootstrap_keys_missing_sub_errors_without_leaking_token() {
+        let private = PrivateKey::new(&mut getrandom::SysRng, 2048).unwrap();
+        let pem = private.to_pkcs8_pem(LineEnding::LF).unwrap().to_string();
+        let sn_sign = vec![0xFFu8; 256];
+        let mut http = bootstrap_http(&pem, &sn_sign);
+        let mut store = MemoryKeychain::new();
+        let mut device = dummy_v20(private);
+        let jwt = jwt_with_region("aws:eu-central-1");
+        let token = synth_token_bytes(&jwt);
+        let err = bootstrap_keys(
+            &mut device,
+            &mut store,
+            &mut http,
+            "fake-nb100",
+            &token,
+            "https://api-euc1.plaud.ai",
+        )
+        .unwrap_err()
+        .to_string();
+        assert_eq!(err, "missing user subject in token");
+        assert!(!err.contains(&jwt));
+        assert!(!err.contains(SYNTH_SERIAL));
+        assert_eq!(http.responses.len(), 3);
+        assert!(store
+            .get(&v20_sn_sign_store_key("fake-nb100"))
+            .unwrap()
+            .is_none());
+        assert!(store
+            .get(&v20_private_key_store_key("fake-nb100"))
+            .unwrap()
+            .is_none());
+        assert!(store.get("fake-nb100").unwrap().is_none());
     }
 }
