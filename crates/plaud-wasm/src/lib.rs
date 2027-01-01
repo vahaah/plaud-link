@@ -5,13 +5,23 @@ use plaud_core::protocol::select_protocol;
 use plaud_core::protocol_v10::{ProtocolV10, State};
 use wasm_bindgen::prelude::*;
 
+/// Native-testable advertisement fields. Serial bytes stay inside `plaud-core`.
+pub fn parse_advertisement_fields(
+    manufacturer_id: u16,
+    data: &[u8],
+) -> plaud_core::Result<(u16, u16, bool)> {
+    let ad = parse_advertisement(manufacturer_id, data)?;
+    Ok((ad.model, ad.port_version, ad.bound))
+}
+
 #[wasm_bindgen]
 pub fn parse_advertisement_js(manufacturer_id: u16, data: &[u8]) -> Result<JsValue, JsValue> {
-    let ad = parse_advertisement(manufacturer_id, data).map_err(js_err)?;
+    let (model, port_version, bound) =
+        parse_advertisement_fields(manufacturer_id, data).map_err(js_err)?;
     let obj = js_sys::Object::new();
-    js_sys::Reflect::set(&obj, &"model".into(), &JsValue::from(ad.model))?;
-    js_sys::Reflect::set(&obj, &"portVersion".into(), &JsValue::from(ad.port_version))?;
-    js_sys::Reflect::set(&obj, &"bound".into(), &JsValue::from(ad.bound))?;
+    js_sys::Reflect::set(&obj, &"model".into(), &JsValue::from(model))?;
+    js_sys::Reflect::set(&obj, &"portVersion".into(), &JsValue::from(port_version))?;
+    js_sys::Reflect::set(&obj, &"bound".into(), &JsValue::from(bound))?;
     Ok(obj.into())
 }
 
@@ -181,8 +191,13 @@ fn js_err(err: plaud_core::Error) -> JsValue {
 
 #[cfg(test)]
 mod tests {
-    use super::{js_granule, verify_ogg};
+    use super::{js_granule, parse_advertisement_fields, verify_ogg};
+    use plaud_core::advertisement::{
+        encode_advertisement, model_label, Advertisement, MANUFACTURER_ID, NORDIC_MANUFACTURER_ID,
+    };
     use plaud_core::ogg::pack_ogg_opus;
+    use plaud_core::protocol::{select_protocol, ProtocolKind};
+    use plaud_core::Error;
 
     #[test]
     fn verify_ogg_preserves_granule_above_u32() {
@@ -191,6 +206,47 @@ mod tests {
         assert_eq!(js_granule(granule), 4_294_968_000.0);
         let ogg = pack_ogg_opus(&[0x11; 160]).unwrap();
         assert_eq!(verify_ogg(&ogg).unwrap(), 1920.0);
+    }
+
+    fn nb100_payload(port_version: u16) -> Vec<u8> {
+        let mut bytes = encode_advertisement(&Advertisement {
+            model: 888,
+            serial: *b"SYNTH001",
+            port_version,
+            bound: false,
+        });
+        bytes[0] = 0x02;
+        bytes
+    }
+
+    #[test]
+    fn parse_advertisement_accepts_nordic_0059_and_legacy_005d() {
+        let v20 = nb100_payload(20);
+        assert_eq!(v20.len(), 27);
+        let (model, port_version, bound) =
+            parse_advertisement_fields(NORDIC_MANUFACTURER_ID, &v20).unwrap();
+        assert_eq!(model, 888);
+        assert_eq!(model_label(model), "NB-100");
+        assert_eq!(port_version, 20);
+        assert!(!bound);
+        assert_eq!(select_protocol(port_version).unwrap(), ProtocolKind::V20);
+
+        let v10 = nb100_payload(10);
+        let (model, port_version, _) = parse_advertisement_fields(MANUFACTURER_ID, &v10).unwrap();
+        assert_eq!(model, 888);
+        assert_eq!(port_version, 10);
+        assert_eq!(select_protocol(port_version).unwrap(), ProtocolKind::V10);
+    }
+
+    #[test]
+    fn parse_advertisement_rejects_other_manufacturer_ids() {
+        let payload = nb100_payload(20);
+        for id in [0x004C, 0x00E0, 0xFFFF] {
+            assert_eq!(
+                parse_advertisement_fields(id, &payload).unwrap_err(),
+                Error::AdvertisementId
+            );
+        }
     }
 
     #[test]
