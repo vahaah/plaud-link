@@ -32,14 +32,18 @@ jobs:
       - run: cargo clippy -p plaud-core --target wasm32-unknown-unknown --locked -- -D warnings
       - run: bash scripts/check-core-boundary.sh
       - run: bash scripts/check-binaries.sh
-      - uses: EmbarkStudios/cargo-deny-action@bb119f768ea239e765aeaef5769558d4f21213aa
-        with:
-          command: check
+      - name: cargo-deny
+        run: |
+          cargo install cargo-deny --locked --version 0.22.3
+          cargo deny check
       - name: gitleaks
         run: |
-          curl -sSL https://github.com/gitleaks/gitleaks/releases/download/v8.24.3/gitleaks_8.24.3_linux_x64.tar.gz | tar -xz gitleaks
+          if [ "${{ runner.os }}" = "Linux" ]; then
+            curl -sSL https://github.com/gitleaks/gitleaks/releases/download/v8.24.3/gitleaks_8.24.3_linux_x64.tar.gz | tar -xz gitleaks
+          else
+            curl -sSL https://github.com/gitleaks/gitleaks/releases/download/v8.24.3/gitleaks_8.24.3_darwin_x64.tar.gz | tar -xz gitleaks
+          fi
           ./gitleaks detect --config .gitleaks.toml --redact --no-git
-        if: runner.os == 'Linux'
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
         with:
           bun-version: "1.2.0"
