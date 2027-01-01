@@ -34,11 +34,11 @@
 
 This project is independent and is **not affiliated with, endorsed by, or supported by Plaud**.
 
-> **Status:** CI on `main` builds the workspace on Linux and macOS, runs the sans-I/O core tests (including invariants I1.1–I1.5), exercises `plaud-cli` against a fake transport, and loads `packages/plaud-wasm` in Bun and Node. Live NB-100 `portVersion` probe ([#2](https://github.com/vahaah/plaud-link/issues/2)), interrupted pull and resume on a physical recorder ([#5](https://github.com/vahaah/plaud-link/issues/5)), and Expo Hermes WebAssembly load ([#6](https://github.com/vahaah/plaud-link/issues/6)) await maintainer hardware sign-off. `plaud-cli` currently speaks the ProtocolV10 command set. ProtocolV20 session unwrap and `PLAUD.AI` container decrypt live in `plaud-core` and are covered by synthetic tests.
+> **Status:** CI on `main` builds the workspace on Linux and macOS, runs the sans-I/O core tests (including invariants I1.1–I1.5), exercises `plaud-cli` against a fake transport, and loads `packages/plaud-wasm` in Bun and Node. A live NB-100 passive probe ([#2](https://github.com/vahaah/plaud-link/issues/2)) recorded `model=NB-100`, `portVersion=20`, `ProtocolV20` from manufacturer id `0x0059`. Interrupted pull and resume on a physical recorder ([#5](https://github.com/vahaah/plaud-link/issues/5)) and Expo Hermes WebAssembly load ([#6](https://github.com/vahaah/plaud-link/issues/6)) await maintainer hardware sign-off. `plaud-cli` currently speaks the ProtocolV10 command set. ProtocolV20 session unwrap and `PLAUD.AI` container decrypt live in `plaud-core` and are covered by synthetic tests.
 
 ## About plaud-link
 
-`plaud-link` is a local interoperability stack for Plaud recorders. The first target is the NB-100 (Plaud Note). A host scans manufacturer data `0x005D`, reads `portVersion` from bytes 18–19, and then talks GATT service `0x1910` (notify `0x2BB0`, write `0x2BB1`).
+`plaud-link` is a local interoperability stack for Plaud recorders. The first target is the NB-100 (Plaud Note). A host scans manufacturer data `0x0059` (Nordic Semiconductor, verified on live NB-100 hardware) or `0x005D`, reads `portVersion` from bytes 18–19, and then talks GATT service `0x1910` (notify `0x2BB0`, write `0x2BB1`).
 
 `plaud-core` encodes and decodes frames, resumes a transfer from `lastPosition`, packs concatenated 80-byte Opus frames into RFC 7845 Ogg Opus, and holds bind material behind an injected `CredentialStore`. It performs no BLE, filesystem, or OS credential I/O. `plaud-cli` supplies `btleplug` and the native OS keychain. `packages/plaud-wasm` exposes the same core to JavaScript; the host supplies BLE.
 
@@ -48,7 +48,7 @@ A completed pull writes verified Ogg Opus and a receipt. The recording stays on 
 
 - **Sans-I/O protocol core**: Advertisement parser, ProtocolV10 state machine (`Disconnected` → `Connected` → `Handshaked` → `Transferring`), command codec, and synthetic ProtocolV20 RSA + ChaCha20-Poly1305 helpers, with no BLE or OS I/O in `plaud-core`.
 - **Protocol selection from `portVersion`**: `1..19` selects ProtocolV10, `20..29` selects ProtocolV20, and any other value is unreadable. `plaud-cli probe` prints the branch without pairing.
-- **CLI over BLE**: `scan`, `probe`, `pair`, `status`, `list`, `pull`, `delete`, and `depair`. Scan matches manufacturer id `0x005D`, GATT service `0x1910`, or a local name that starts with `PLAUD`. `scan --all` prints a redacted line for every peripheral. Serial numbers stay out of scan output.
+- **CLI over BLE**: `scan`, `probe`, `pair`, `status`, `list`, `pull`, `delete`, and `depair`. Scan matches manufacturer id `0x0059` or `0x005D`, GATT service `0x1910`, or a local name that starts with `PLAUD`. `scan --all` prints a redacted line for every peripheral. Serial numbers stay out of scan output.
 - **Resumable pull**: An interrupted download keeps `<out>.part` and `<out>.part.meta`. The same `pull` command resumes from the stored byte count and writes byte-identical Ogg Opus.
 - **Receipt-bound delete**: `delete --yes --ogg <file>` requires `<file>.receipt`, a matching SHA-256 digest, a listed recording length, a non-empty verified Ogg backup, and a device that is not recording.
 - **RFC 7845 Ogg Opus**: Each 20 ms, 80-byte frame advances the 48 kHz granule clock by 960. After `N` frames the final granule is `960 * N`, including `N = 0` and `N = 1`.
@@ -99,7 +99,7 @@ Also needed for the WASM package:
 | OS | Bluetooth | Bind-token store | Notes |
 |---|---|---|---|
 | Linux | BlueZ | Secret Service (`linux-native-sync-persistent`) | Build needs `libdbus-1-dev`, `pkg-config`, and `libudev-dev`. Live hardware checks in [`docs/hardware.md`](./docs/hardware.md) run on Linux with BlueZ. |
-| macOS | CoreBluetooth | Keychain (`apple-native`) | Unsigned shell binaries that use CoreBluetooth are terminated by the system. Use Linux, or a signed app bundle. |
+| macOS | CoreBluetooth | Keychain (`apple-native`) | Unsigned shell binaries that use CoreBluetooth are terminated by the system. Use Linux, or a signed app bundle. A live NB-100 passive scan and probe succeeded from a Bluetooth-permitted terminal. |
 | Windows | Windows Bluetooth stack | Credential Manager (`windows-native`) | Build the CLI with a working Bluetooth adapter for live scan and pull. |
 
 ### Build from source
@@ -148,7 +148,7 @@ Commands:
 
 #### Scan and probe
 
-`scan` lists Plaud candidates: manufacturer id `0x005D`, advertised service `00001910-0000-1000-8000-00805f9b34fb`, or a local name that starts with `PLAUD` (case-insensitive). A parseable `0x005D` advertisement prints `id=<id> model=<label> portVersion=<n>`. Known model labels: `888` → `NB-100`, `881` → `Note Pro`, `882` → `NotePin S`, `880` → `NotePin`. A `0x1910` or `PLAUD` match without a parseable `0x005D` payload prints `id=<id> name=<name> model=unknown portVersion=unreadable mfg=[...]`. Serial numbers are parsed and not printed.
+`scan` lists Plaud candidates: manufacturer id `0x0059` or `0x005D`, advertised service `00001910-0000-1000-8000-00805f9b34fb`, or a local name that starts with `PLAUD` (case-insensitive). A parseable `0x0059` or `0x005D` advertisement prints `id=<id> model=<label> portVersion=<n>`. Known model labels: `888` → `NB-100`, `881` → `Note Pro`, `882` → `NotePin S`, `880` → `NotePin`. A `0x1910` or `PLAUD` match without a parseable Plaud manufacturer payload prints `id=<id> name=<name> model=unknown portVersion=unreadable mfg=[...]`. Serial numbers are parsed and not printed.
 
 ```bash
 plaud-cli scan
@@ -164,7 +164,7 @@ id=<device-id> model=NB-100 portVersion=10
 plaud-cli scan --all
 ```
 
-`probe` reads the first parseable `0x005D` advertisement and prints the protocol branch. It does not pair, change settings, or touch recordings. `portVersion` `1..19` → `ProtocolV10`, `20..29` → `ProtocolV20`. If only a `0x1910` or `PLAUD` candidate is present, the line includes `candidate_name` and a length-only `mfg` list. If nothing matches, the line is `model=unknown portVersion=unreadable branch=unreadable`.
+`probe` reads the first parseable `0x0059` or `0x005D` advertisement and prints the protocol branch. It does not pair, change settings, or touch recordings. `portVersion` `1..19` → `ProtocolV10`, `20..29` → `ProtocolV20`. If only a `0x1910` or `PLAUD` candidate is present, the line includes `candidate_name` and a length-only `mfg` list. If nothing matches, the line is `model=unknown portVersion=unreadable branch=unreadable`.
 
 ```bash
 plaud-cli probe
@@ -387,7 +387,9 @@ node packages/plaud-wasm/smoke.js
 
 ## Hardware Verification
 
-CI never talks to a recorder. A maintainer runs the live checks on Linux with BlueZ. Record only model, `portVersion`, and pass/fail. Do not record serial numbers, credentials, or recording content.
+CI never talks to a recorder. A maintainer runs the live checks on Linux with BlueZ, or on macOS from a Bluetooth-permitted terminal. Record only model, `portVersion`, and pass/fail. Do not record serial numbers, credentials, or recording content.
+
+A live NB-100 passive probe recorded `model=NB-100`, `portVersion=20`, `ProtocolV20`. The advertisement used manufacturer id `0x0059`.
 
 The steps are in [`docs/hardware.md`](./docs/hardware.md):
 

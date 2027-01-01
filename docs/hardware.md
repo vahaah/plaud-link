@@ -1,8 +1,10 @@
 # Hardware checks
 
-CI never talks to a recorder. A maintainer runs these on Linux with BlueZ.
+CI never talks to a recorder. A maintainer runs these on Linux with BlueZ, or on macOS from a Bluetooth-permitted terminal.
 
 Unsigned macOS shell binaries that use CoreBluetooth are terminated by the system. Use Linux, or a signed app bundle.
+
+A live NB-100 passive scan and probe on macOS CoreBluetooth succeeded from a Bluetooth-permitted terminal. The recorder advertised local name `PLAUD_NOTE` and manufacturer id `0x0059` (Nordic Semiconductor).
 
 ## Connecting a recorder already paired with iPhone
 
@@ -24,6 +26,8 @@ A recorder that is connected to iPhone usually stops advertising to the Mac.
    - `portVersion = 10` → ProtocolV10
    - `portVersion >= 20` → ProtocolV20
    - unreadable → stop and re-scan
+
+Recorded live NB-100 result (macOS CoreBluetooth passive probe, no serials or device ids): `model=NB-100`, `portVersion=20`, `ProtocolV20`. Manufacturer id `0x0059`.
 
 ## Issue #5 — live pull with resume
 

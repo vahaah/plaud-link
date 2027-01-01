@@ -3,7 +3,7 @@
 | Term | Meaning |
 |---|---|
 | NB-100 | Plaud Note recorder targeted first |
-| portVersion | Advertisement bytes 18-19 of manufacturer data `0x005D` |
+| portVersion | Advertisement bytes 18-19 of manufacturer data `0x0059` or `0x005D` |
 | ProtocolV10 | Plaintext GATT `0x1910` protocol used when portVersion is below 20 |
 | ProtocolV20 | RSA-wrapped ChaCha20-Poly1305 session used when portVersion is 20 or above |
 | bind token | 32-byte handshake secret stored in the credential store |

@@ -18,3 +18,29 @@ test("unconfirmed depair emits no CMD 5", () => {
   session.handshake_ok();
   expect(session.depair(false)).toBeUndefined();
 });
+
+function nb100Payload(portVersion) {
+  return Uint8Array.from([
+    0x02, 0x78, 0x03, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x53, 0x59, 0x4e, 0x54,
+    0x48, 0x30, 0x30, 0x31, 0x00, portVersion, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+    0x00, 0x00,
+  ]);
+}
+
+test("parse_advertisement_js accepts 0x0059 NB-100 ProtocolV20", () => {
+  const ad = wasm.parse_advertisement_js(0x0059, nb100Payload(20));
+  expect(ad.model).toBe(888);
+  expect(ad.portVersion).toBe(20);
+  expect(wasm.select_protocol_js(ad.portVersion)).toBe("v20");
+});
+
+test("parse_advertisement_js accepts 0x005D", () => {
+  const ad = wasm.parse_advertisement_js(0x005d, nb100Payload(10));
+  expect(ad.model).toBe(888);
+  expect(ad.portVersion).toBe(10);
+  expect(wasm.select_protocol_js(ad.portVersion)).toBe("v10");
+});
+
+test("parse_advertisement_js rejects other manufacturer ids", () => {
+  expect(() => wasm.parse_advertisement_js(0x004c, nb100Payload(20))).toThrow();
+});

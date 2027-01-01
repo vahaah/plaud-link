@@ -1,8 +1,19 @@
 use crate::error::{Error, Result};
 use std::fmt;
 
-/// BLE manufacturer company identifier used by NB-100 advertisements.
+/// Nordic Semiconductor BLE manufacturer company identifier observed on live NB-100 advertisements.
+pub const NORDIC_MANUFACTURER_ID: u16 = 0x0059;
+
+/// BLE manufacturer company identifier used by earlier NB-100 advertisement fixtures.
 pub const MANUFACTURER_ID: u16 = 0x005D;
+
+/// Manufacturer ids accepted by [`parse_advertisement`].
+pub const MANUFACTURER_IDS: [u16; 2] = [NORDIC_MANUFACTURER_ID, MANUFACTURER_ID];
+
+/// Returns true when `id` is a Plaud NB-100 advertisement manufacturer id.
+pub fn is_plaud_manufacturer_id(id: u16) -> bool {
+    MANUFACTURER_IDS.contains(&id)
+}
 
 /// Parsed advertisement. Serial is retained for pairing keys and is never printed by the CLI scan path.
 #[derive(Clone, PartialEq, Eq)]
@@ -27,7 +38,7 @@ impl fmt::Debug for Advertisement {
 /// Manufacturer payload layout (synthetic fixtures follow this map):
 /// `[0]=ver [1..3]=model LE [3..9]=reserved [9..17]=serial [17]=bound [18..20]=portVersion LE`
 pub fn parse_advertisement(manufacturer_id: u16, data: &[u8]) -> Result<Advertisement> {
-    if manufacturer_id != MANUFACTURER_ID {
+    if !is_plaud_manufacturer_id(manufacturer_id) {
         return Err(Error::AdvertisementId);
     }
     if data.len() < 20 {

@@ -3,7 +3,9 @@ pub mod ble_notify;
 pub mod part;
 
 use anyhow::{anyhow, Result};
-use plaud_core::advertisement::{model_label, parse_advertisement, MANUFACTURER_ID};
+use plaud_core::advertisement::{
+    is_plaud_manufacturer_id, model_label, parse_advertisement, MANUFACTURER_ID,
+};
 use plaud_core::command::{
     decode_handshake_response, decode_list_response, decode_status_response, Command,
 };
@@ -42,11 +44,15 @@ pub struct ScanHit {
 }
 
 impl ScanHit {
-    pub fn plaud_manufacturer_data(&self) -> Option<&[u8]> {
+    pub fn plaud_manufacturer_entry(&self) -> Option<(u16, &[u8])> {
         self.manufacturer_entries
             .iter()
-            .find(|(id, _)| *id == MANUFACTURER_ID)
-            .map(|(_, data)| data.as_slice())
+            .find(|(id, _)| is_plaud_manufacturer_id(*id))
+            .map(|(id, data)| (*id, data.as_slice()))
+    }
+
+    pub fn plaud_manufacturer_data(&self) -> Option<&[u8]> {
+        self.plaud_manufacturer_entry().map(|(_, data)| data)
     }
 
     pub fn is_plaud_candidate(&self) -> bool {
@@ -112,8 +118,13 @@ fn format_mfg_diag(entries: &[(u16, Vec<u8>)]) -> String {
 }
 
 fn parsed_plaud_advertisement(hit: &ScanHit) -> Option<plaud_core::advertisement::Advertisement> {
-    let data = hit.plaud_manufacturer_data()?;
-    parse_advertisement(MANUFACTURER_ID, data).ok()
+    hit.manufacturer_entries.iter().find_map(|(id, data)| {
+        if is_plaud_manufacturer_id(*id) {
+            parse_advertisement(*id, data).ok()
+        } else {
+            None
+        }
+    })
 }
 
 fn scan_candidate_line(hit: &ScanHit) -> Option<String> {

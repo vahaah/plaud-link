@@ -4,7 +4,7 @@ This is the independent codec used by tests. Live firmware can differ; hardware 
 
 ## Advertisement
 
-Manufacturer id `0x005D`. Payload:
+Manufacturer ids `0x0059` (Nordic Semiconductor, verified on live NB-100 hardware with `portVersion=20` / `ProtocolV20`) and `0x005D`. Payload:
 
 | Offset | Field |
 |---|---|

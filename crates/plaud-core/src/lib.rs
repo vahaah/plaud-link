@@ -14,7 +14,10 @@ pub mod protocol_v20;
 pub mod settings;
 pub mod transfer;
 
-pub use advertisement::{parse_advertisement, Advertisement, MANUFACTURER_ID};
+pub use advertisement::{
+    is_plaud_manufacturer_id, parse_advertisement, Advertisement, MANUFACTURER_ID,
+    MANUFACTURER_IDS, NORDIC_MANUFACTURER_ID,
+};
 pub use command::Command;
 pub use credentials::{contains_secret, CredentialStore, MemoryCredentialStore, SecretBytes};
 pub use error::{Error, Result};
