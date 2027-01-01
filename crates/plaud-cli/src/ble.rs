@@ -133,24 +133,26 @@ impl Transport for BtleTransport {
             time::sleep(Duration::from_secs(4)).await;
             let mut hits = Vec::new();
             for p in central.peripherals().await? {
-                let (local_name, services, manufacturer_entries) = match p.properties().await? {
-                    Some(props) => {
-                        let mut services: Vec<String> =
-                            props.services.iter().map(ToString::to_string).collect();
-                        services.sort();
-                        services.dedup();
-                        let mut manufacturer_entries: Vec<(u16, Vec<u8>)> =
-                            props.manufacturer_data.into_iter().collect();
-                        manufacturer_entries.sort_by_key(|(id, _)| *id);
-                        (props.local_name, services, manufacturer_entries)
-                    }
-                    None => (None, Vec::new(), Vec::new()),
-                };
+                let (local_name, services, manufacturer_entries, rssi) =
+                    match p.properties().await? {
+                        Some(props) => {
+                            let mut services: Vec<String> =
+                                props.services.iter().map(ToString::to_string).collect();
+                            services.sort();
+                            services.dedup();
+                            let mut manufacturer_entries: Vec<(u16, Vec<u8>)> =
+                                props.manufacturer_data.into_iter().collect();
+                            manufacturer_entries.sort_by_key(|(id, _)| *id);
+                            (props.local_name, services, manufacturer_entries, props.rssi)
+                        }
+                        None => (None, Vec::new(), Vec::new(), None),
+                    };
                 hits.push(ScanHit {
                     id: p.id().to_string(),
                     local_name,
                     services,
                     manufacturer_entries,
+                    rssi,
                 });
             }
             let _ = central.stop_scan().await;

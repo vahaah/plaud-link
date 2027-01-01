@@ -1,22 +1,16 @@
 use anyhow::{anyhow, Result};
-use plaud_core::command::{
-    decode_list_response_v20, decode_status_response, Command, CMD_LIST, CMD_STATUS,
-};
+use plaud_core::command::Command;
 use plaud_core::credentials::{CredentialStore, SecretBytes};
 use plaud_core::frame::encode_command;
-use plaud_core::ogg::verify_ogg_opus;
 use plaud_core::protocol_v20::{
     encode_chunked, parse_private_key_pem, parse_sn_sign, seal_packet, v20_private_key_store_key,
     v20_sn_sign_store_key, wrap_session_secret, ProtocolV20, SessionKeys, V20Notify, V20State,
 };
-use plaud_core::transfer::TransferBuffer;
 use rsa::{PrivateKey, PublicKey};
 use std::collections::HashMap;
-use std::fs;
 use std::path::Path;
 
-use crate::part::{self, PartSink};
-use crate::{part_path, write_receipt, Transport};
+use crate::Transport;
 
 pub fn provision<S: CredentialStore>(
     store: &mut S,
@@ -146,7 +140,7 @@ pub fn next_frame(transport: &mut impl Transport, sm: &mut ProtocolV20) -> Resul
     }
 }
 
-fn next_command_frame(
+pub(crate) fn next_command_frame(
     transport: &mut impl Transport,
     sm: &mut ProtocolV20,
     expected: u16,
@@ -164,13 +158,12 @@ pub fn status_v20<S: CredentialStore>(
     store: &S,
     device_id: &str,
 ) -> Result<String> {
-    let mut sm = handshake_v20(transport, store, device_id)?;
-    sm.request_status().map_err(|e| anyhow!(e))?;
-    let rsp = next_command_frame(transport, &mut sm, CMD_STATUS)?;
-    let st = decode_status_response(&rsp).map_err(|e| anyhow!(e))?;
-    sm.disconnect();
-    transport.disconnect()?;
-    Ok(format!("state={} recording={}", st.state, st.recording))
+    crate::status_with_protocol(
+        transport,
+        store,
+        device_id,
+        Some(plaud_core::protocol::ProtocolKind::V20),
+    )
 }
 
 pub fn list_v20<S: CredentialStore>(
@@ -178,32 +171,12 @@ pub fn list_v20<S: CredentialStore>(
     store: &S,
     device_id: &str,
 ) -> Result<String> {
-    let mut sm = handshake_v20(transport, store, device_id)?;
-    sm.request_list().map_err(|e| anyhow!(e))?;
-    let rsp = next_command_frame(transport, &mut sm, CMD_LIST)?;
-    let entries = decode_list_response_v20(&rsp).map_err(|e| anyhow!(e))?;
-    sm.disconnect();
-    transport.disconnect()?;
-    let mut out = String::new();
-    for e in entries {
-        out.push_str(&format!("session={} size={}\n", e.session_id, e.file_size));
-    }
-    Ok(out)
-}
-
-pub fn listed_session_size_v20(
-    transport: &mut impl Transport,
-    sm: &mut ProtocolV20,
-    session_id: u32,
-) -> Result<u32> {
-    sm.request_list().map_err(|e| anyhow!(e))?;
-    let rsp = next_command_frame(transport, sm, CMD_LIST)?;
-    let entries = decode_list_response_v20(&rsp).map_err(|e| anyhow!(e))?;
-    entries
-        .into_iter()
-        .find(|e| e.session_id == session_id)
-        .map(|e| e.file_size)
-        .ok_or_else(|| anyhow!("session {session_id} is not listed on the device"))
+    crate::list_with_protocol(
+        transport,
+        store,
+        device_id,
+        Some(plaud_core::protocol::ProtocolKind::V20),
+    )
 }
 
 pub fn pull_v20<S: CredentialStore>(
@@ -214,94 +187,18 @@ pub fn pull_v20<S: CredentialStore>(
     file_size: u32,
     out_path: &Path,
 ) -> Result<String> {
-    let mut sm = handshake_v20(transport, store, device_id)?;
-    let listed_size = match listed_session_size_v20(transport, &mut sm, session_id) {
-        Ok(size) => size,
-        Err(e) => {
-            sm.disconnect();
-            let _ = transport.disconnect();
-            return Err(e);
-        }
-    };
-    if listed_size != file_size {
-        sm.disconnect();
-        let _ = transport.disconnect();
-        return Err(anyhow!(
-            "requested size {file_size} does not match listed recording size {listed_size}"
-        ));
-    }
-    let part = part_path(out_path);
-    if let Some((meta_device, meta_session, meta_size)) = part::read_meta(&part)? {
-        if meta_device != device_id || meta_session != session_id || meta_size != file_size {
-            sm.disconnect();
-            let _ = transport.disconnect();
-            return Err(anyhow!(
-                "partial download belongs to a different device or session"
-            ));
-        }
-    } else if part.exists() {
-        sm.disconnect();
-        let _ = transport.disconnect();
-        return Err(anyhow!(
-            "partial download is missing device/session metadata"
-        ));
-    }
-    part::write_meta(&part, device_id, session_id, file_size)?;
-    let partial = part::read_part(&part)?;
-    let last = partial.len() as u32;
-    let mut sink = PartSink::open_or_create(&part)?;
-    sm.start_pull(session_id, last, file_size)
-        .map_err(|e| anyhow!(e))?;
-    let mut buf = TransferBuffer::new(session_id, file_size, partial).map_err(|e| anyhow!(e))?;
-    loop {
-        let pkt = match next_frame(transport, &mut sm) {
-            Ok(p) => p,
-            Err(_) => {
-                sm.disconnect();
-                let _ = transport.disconnect();
-                return Err(anyhow!("transfer interrupted"));
-            }
-        };
-        if pkt.len() >= 3 && pkt[0] == 1 {
-            let cmd = u16::from_le_bytes([pkt[1], pkt[2]]);
-            if cmd == 29 {
-                break;
-            }
-            continue;
-        }
-        let before = buf.bytes.len();
-        match buf.ingest(&pkt) {
-            Ok(done) => {
-                sink.append(&buf.bytes[before..])?;
-                if done {
-                    break;
-                }
-            }
-            Err(e) => {
-                sm.disconnect();
-                let _ = transport.disconnect();
-                return Err(anyhow!(e));
-            }
-        }
-    }
-    if buf.last_position() != file_size {
-        sm.disconnect();
-        let _ = transport.disconnect();
-        return Err(anyhow!("transfer ended before the listed size"));
-    }
-    let ogg = sm.decrypt_pulled(&buf.bytes).map_err(|e| anyhow!(e))?;
-    verify_ogg_opus(&ogg).map_err(|e| anyhow!(e))?;
-    fs::write(out_path, &ogg)?;
-    write_receipt(out_path, device_id, session_id, file_size, &ogg)?;
-    let _ = fs::remove_file(&part);
-    let _ = fs::remove_file(part::meta_path(&part));
-    let _ = sm.stop_transfer();
-    let _ = flush_writes(transport, &mut sm);
-    sm.disconnect();
-    transport.disconnect()?;
-    Ok(format!("wrote {}", out_path.display()))
+    crate::pull_with_protocol(
+        transport,
+        store,
+        device_id,
+        session_id,
+        Some(file_size),
+        out_path,
+        Some(plaud_core::protocol::ProtocolKind::V20),
+    )
 }
 
+#[allow(clippy::too_many_arguments)]
 pub fn delete_v20<S: CredentialStore>(
     transport: &mut impl Transport,
     store: &S,
@@ -311,45 +208,16 @@ pub fn delete_v20<S: CredentialStore>(
     verified_ogg: Option<&[u8]>,
     receipt_path: Option<&Path>,
 ) -> Result<String> {
-    if !confirmed {
-        return Ok("delete requires --yes".into());
-    }
-    let mut sm = handshake_v20(transport, store, device_id)?;
-    sm.request_status().map_err(|e| anyhow!(e))?;
-    let status_bytes = match next_command_frame(transport, &mut sm, CMD_STATUS) {
-        Ok(b) => b,
-        Err(_) => {
-            sm.disconnect();
-            let _ = transport.disconnect();
-            return Err(anyhow!("could not establish device status"));
-        }
-    };
-    let status = decode_status_response(&status_bytes).map_err(|e| anyhow!(e))?;
-    let ogg = verified_ogg.ok_or_else(|| anyhow!("delete requires a verified backup"))?;
-    let info = verify_ogg_opus(ogg).map_err(|_| anyhow!("backup Ogg failed verification"))?;
-    if info.frames == 0 {
-        sm.disconnect();
-        let _ = transport.disconnect();
-        return Err(anyhow!("empty backup cannot authorize deletion"));
-    }
-    let receipt = crate::load_receipt(device_id, session_id, ogg, receipt_path)?;
-    let listed_size = match listed_session_size_v20(transport, &mut sm, session_id) {
-        Ok(size) => size,
-        Err(e) => {
-            sm.disconnect();
-            let _ = transport.disconnect();
-            return Err(e);
-        }
-    };
-    let digest_ok = receipt.sha256 == crate::sha256_hex(ogg);
-    let length_ok = receipt.raw_len == listed_size;
-    sm.recording_active = status.recording;
-    sm.delete(session_id, true, Some(ogg), digest_ok, length_ok)
-        .map_err(|e| anyhow!(e))?;
-    flush_writes(transport, &mut sm)?;
-    sm.disconnect();
-    transport.disconnect()?;
-    Ok("deleted".into())
+    crate::delete_with_protocol(
+        transport,
+        store,
+        device_id,
+        session_id,
+        confirmed,
+        verified_ogg,
+        receipt_path,
+        Some(plaud_core::protocol::ProtocolKind::V20),
+    )
 }
 
 pub fn pair_v20<S: CredentialStore>(
@@ -383,6 +251,10 @@ pub struct FakeDeviceV20 {
     pub interrupt_after: Option<usize>,
     pub recording_active: bool,
     notify_count: usize,
+    pub connect_count: usize,
+    pub drop_offset: Option<u32>,
+    pub refuse_sync: bool,
+    dropped_once: bool,
     require_public_key: bool,
     public: PublicKey,
     sn_chunks: Vec<Vec<u8>>,
@@ -416,6 +288,10 @@ impl FakeDeviceV20 {
             interrupt_after: None,
             recording_active: false,
             notify_count: 0,
+            connect_count: 0,
+            drop_offset: None,
+            refuse_sync: false,
+            dropped_once: false,
             require_public_key: false,
             public,
             sn_chunks: Vec::new(),
@@ -526,6 +402,13 @@ impl FakeDeviceV20 {
                 last_position,
                 file_size: _,
             } => {
+                let status = if self.refuse_sync { 1 } else { 0 };
+                let mut reply = session_id.to_le_bytes().to_vec();
+                reply.push(status);
+                self.encrypt_notify(&encode_command(28, &reply));
+                if self.refuse_sync {
+                    return Ok(());
+                }
                 let data = self
                     .recordings
                     .get(&session_id)
@@ -534,6 +417,11 @@ impl FakeDeviceV20 {
                 let mut offset = last_position as usize;
                 while offset < data.len() {
                     let end = (offset + 80).min(data.len());
+                    if self.drop_offset == Some(offset as u32) && !self.dropped_once {
+                        self.dropped_once = true;
+                        offset = end;
+                        continue;
+                    }
                     let pkt =
                         plaud_core::frame::encode_data_packet(&plaud_core::frame::DataPacket {
                             session_id,
@@ -548,7 +436,10 @@ impl FakeDeviceV20 {
                 tail.extend_from_slice(&0u16.to_le_bytes());
                 self.encrypt_notify(&encode_command(29, &tail));
             }
-            Command::Stop | Command::Delete { .. } | Command::Depair { .. } | Command::Storage => {}
+            Command::Stop => {
+                self.encrypt_notify(&encode_command(30, &0u32.to_le_bytes()));
+            }
+            Command::Delete { .. } | Command::Depair { .. } | Command::Storage => {}
             Command::SettingsRead { .. } | Command::SettingsWrite { .. } => {}
         }
         Ok(())
@@ -565,11 +456,13 @@ impl Transport for FakeDeviceV20 {
                 plaud_core::advertisement::NORDIC_MANUFACTURER_ID,
                 self.manufacturer_data.clone(),
             )],
+            rssi: Some(-48),
         }])
     }
 
     fn connect(&mut self, _id: &str) -> Result<()> {
         self.connected = true;
+        self.connect_count += 1;
         Ok(())
     }
 

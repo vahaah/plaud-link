@@ -31,9 +31,9 @@ Data: `[0x02][session u32][offset u32][len u8][bytes]`.
 - 6 storage
 - 8 settings
 - 26 list
-- 28 pull (`session`, `lastPosition`, `fileSize` as u32 LE)
-- 29 stop
-- 30 delete (confirmation required)
+- 28 pull / sync-file start (`session`, `lastPosition`, `fileSize` as u32 LE). Reply status is payload byte 4; `> 0` means the device refused the sync.
+- 29 stop / sync-file stop
+- 30 delete (confirmation required). During pull recovery the device may also notify cmd 30 as the stop reply; the host never sends cmd 30 from pull.
 
 ## ProtocolV20
 

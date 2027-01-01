@@ -2,6 +2,8 @@ pub mod ble;
 pub mod ble_notify;
 pub mod bootstrap;
 pub mod part;
+pub mod session;
+pub mod tui;
 pub mod v20;
 
 use anyhow::{anyhow, Result};
@@ -12,15 +14,11 @@ pub use bootstrap::{
 use plaud_core::advertisement::{
     is_plaud_manufacturer_id, model_label, parse_advertisement, MANUFACTURER_ID,
 };
-use plaud_core::command::{
-    decode_handshake_response, decode_list_response, decode_status_response, Command,
-};
+use plaud_core::command::{decode_handshake_response, Command};
 use plaud_core::credentials::{CredentialStore, SecretBytes};
 use plaud_core::frame::encode_command;
-use plaud_core::ogg::verify_ogg_opus;
 use plaud_core::protocol::{select_protocol, ProtocolKind};
-use plaud_core::protocol_v10::{token_from_secret, ProtocolV10};
-use plaud_core::transfer::TransferBuffer;
+use plaud_core::protocol_v10::token_from_secret;
 use sha2::{Digest, Sha256};
 use std::collections::HashMap;
 use std::fmt;
@@ -48,6 +46,7 @@ pub struct ScanHit {
     pub local_name: Option<String>,
     pub services: Vec<String>,
     pub manufacturer_entries: Vec<(u16, Vec<u8>)>,
+    pub rssi: Option<i16>,
 }
 
 impl ScanHit {
@@ -82,6 +81,7 @@ impl fmt::Debug for ScanHit {
             .field("local_name", &self.local_name)
             .field("services", &self.services)
             .field("manufacturer_entries", &"[redacted]")
+            .field("rssi", &self.rssi)
             .finish()
     }
 }
@@ -346,14 +346,11 @@ pub fn status_with_protocol<S: CredentialStore>(
     device_id: &str,
     protocol: Option<ProtocolKind>,
 ) -> Result<String> {
-    if detect_protocol(transport, device_id, protocol)? == ProtocolKind::V20 {
-        return v20::status_v20(transport, store, device_id);
-    }
-    handshake(transport, store, device_id)?;
-    transport.write(&Command::Status.encode())?;
-    let rsp = transport.notify()?;
-    let st = decode_status_response(&rsp).map_err(|e| anyhow!(e))?;
-    transport.disconnect()?;
+    let mut live =
+        session::LiveSession::connect_and_handshake(transport, store, device_id, protocol)?;
+    let result = live.status(transport);
+    let _ = live.close(transport);
+    let st = result?;
     Ok(format!("state={} recording={}", st.state, st.recording))
 }
 
@@ -371,21 +368,11 @@ pub fn list_with_protocol<S: CredentialStore>(
     device_id: &str,
     protocol: Option<ProtocolKind>,
 ) -> Result<String> {
-    if detect_protocol(transport, device_id, protocol)? == ProtocolKind::V20 {
-        return v20::list_v20(transport, store, device_id);
-    }
-    handshake(transport, store, device_id)?;
-    transport.write(
-        &Command::List {
-            session_id: 0,
-            timestamp: 0,
-            retry: false,
-        }
-        .encode(),
-    )?;
-    let rsp = transport.notify()?;
-    let entries = decode_list_response(&rsp).map_err(|e| anyhow!(e))?;
-    transport.disconnect()?;
+    let mut live =
+        session::LiveSession::connect_and_handshake(transport, store, device_id, protocol)?;
+    let result = live.list(transport);
+    let _ = live.close(transport);
+    let entries = result?;
     let mut out = String::new();
     for e in entries {
         out.push_str(&format!("session={} size={}\n", e.session_id, e.file_size));
@@ -402,7 +389,13 @@ pub fn pull<S: CredentialStore>(
     out_path: &Path,
 ) -> Result<String> {
     pull_with_protocol(
-        transport, store, device_id, session_id, file_size, out_path, None,
+        transport,
+        store,
+        device_id,
+        session_id,
+        Some(file_size),
+        out_path,
+        None,
     )
 }
 
@@ -412,93 +405,15 @@ pub fn pull_with_protocol<S: CredentialStore>(
     store: &S,
     device_id: &str,
     session_id: u32,
-    file_size: u32,
+    file_size: Option<u32>,
     out_path: &Path,
     protocol: Option<ProtocolKind>,
 ) -> Result<String> {
-    if detect_protocol(transport, device_id, protocol)? == ProtocolKind::V20 {
-        return v20::pull_v20(transport, store, device_id, session_id, file_size, out_path);
-    }
-    handshake(transport, store, device_id)?;
-    let listed_size = match listed_session_size(transport, session_id) {
-        Ok(size) => size,
-        Err(e) => {
-            let _ = transport.disconnect();
-            return Err(e);
-        }
-    };
-    if listed_size != file_size {
-        let _ = transport.disconnect();
-        return Err(anyhow!(
-            "requested size {file_size} does not match listed recording size {listed_size}"
-        ));
-    }
-    let part = part_path(out_path);
-    if let Some((meta_device, meta_session, meta_size)) = part::read_meta(&part)? {
-        if meta_device != device_id || meta_session != session_id || meta_size != file_size {
-            let _ = transport.disconnect();
-            return Err(anyhow!(
-                "partial download belongs to a different device or session"
-            ));
-        }
-    } else if part.exists() {
-        let _ = transport.disconnect();
-        return Err(anyhow!(
-            "partial download is missing device/session metadata"
-        ));
-    }
-    part::write_meta(&part, device_id, session_id, file_size)?;
-    let partial = part::read_part(&part)?;
-    let last = partial.len() as u32;
-    let mut sink = part::PartSink::open_or_create(&part)?;
-    transport.write(
-        &Command::Pull {
-            session_id,
-            last_position: last,
-            file_size,
-        }
-        .encode(),
-    )?;
-    let mut buf = TransferBuffer::new(session_id, file_size, partial).map_err(|e| anyhow!(e))?;
-    loop {
-        let pkt = match transport.notify() {
-            Ok(p) => p,
-            Err(_) => {
-                let _ = transport.disconnect();
-                return Err(anyhow!("transfer interrupted"));
-            }
-        };
-        if pkt.len() >= 3 && pkt[0] == 1 {
-            let cmd = u16::from_le_bytes([pkt[1], pkt[2]]);
-            if cmd == 29 {
-                break;
-            }
-            continue;
-        }
-        let before = buf.bytes.len();
-        match buf.ingest(&pkt) {
-            Ok(done) => {
-                sink.append(&buf.bytes[before..])?;
-                if done {
-                    break;
-                }
-            }
-            Err(e) => {
-                let _ = transport.disconnect();
-                return Err(anyhow!(e));
-            }
-        }
-    }
-    let ogg = buf.finish_ogg().map_err(|e| anyhow!(e))?;
-    verify_ogg_opus(&ogg).map_err(|e| anyhow!(e))?;
-    fs::write(out_path, &ogg)?;
-    write_receipt(out_path, device_id, session_id, file_size, &ogg)?;
-    let _ = fs::remove_file(&part);
-    let _ = fs::remove_file(part::meta_path(&part));
-    // Pull never deletes: send CMD 29 stop only if still transferring, never CMD 30.
-    let _ = transport.write(&Command::Stop.encode());
-    transport.disconnect()?;
-    Ok(format!("wrote {}", out_path.display()))
+    let mut live =
+        session::LiveSession::connect_and_handshake(transport, store, device_id, protocol)?;
+    let result = live.pull(transport, session_id, file_size, out_path, None);
+    let _ = live.close(transport);
+    result
 }
 
 pub fn delete<S: CredentialStore>(
@@ -536,55 +451,11 @@ pub fn delete_with_protocol<S: CredentialStore>(
     if !confirmed {
         return Ok("delete requires --yes".into());
     }
-    if detect_protocol(transport, device_id, protocol)? == ProtocolKind::V20 {
-        return v20::delete_v20(
-            transport,
-            store,
-            device_id,
-            session_id,
-            confirmed,
-            verified_ogg,
-            receipt_path,
-        );
-    }
-    handshake(transport, store, device_id)?;
-    transport.write(&Command::Status.encode())?;
-    let status_bytes = match transport.notify() {
-        Ok(b) => b,
-        Err(_) => {
-            let _ = transport.disconnect();
-            return Err(anyhow!("could not establish device status"));
-        }
-    };
-    let status = decode_status_response(&status_bytes).map_err(|e| anyhow!(e))?;
-    let ogg = verified_ogg.ok_or_else(|| anyhow!("delete requires a verified backup"))?;
-    let info = verify_ogg_opus(ogg).map_err(|_| anyhow!("backup Ogg failed verification"))?;
-    if info.frames == 0 {
-        let _ = transport.disconnect();
-        return Err(anyhow!("empty backup cannot authorize deletion"));
-    }
-    let receipt = load_receipt(device_id, session_id, ogg, receipt_path)?;
-    let listed_size = match listed_session_size(transport, session_id) {
-        Ok(size) => size,
-        Err(e) => {
-            let _ = transport.disconnect();
-            return Err(e);
-        }
-    };
-    let digest_ok = receipt.sha256 == sha256_hex(ogg);
-    let raw_len = (info.frames as u32) * 80;
-    let length_ok = receipt.raw_len == raw_len && receipt.raw_len == listed_size;
-    let mut sm = ProtocolV10::new();
-    sm.on_connected().ok();
-    sm.state = plaud_core::State::Handshaked;
-    sm.recording_active = status.recording;
-    sm.delete(session_id, true, Some(ogg), digest_ok, length_ok)
-        .map_err(|e| anyhow!(e))?;
-    for w in sm.take_writes() {
-        transport.write(&w)?;
-    }
-    transport.disconnect()?;
-    Ok("deleted".into())
+    let mut live =
+        session::LiveSession::connect_and_handshake(transport, store, device_id, protocol)?;
+    let result = live.delete(transport, session_id, confirmed, verified_ogg, receipt_path);
+    let _ = live.close(transport);
+    result
 }
 
 pub fn depair<S: CredentialStore>(
@@ -627,26 +498,6 @@ fn handshake<S: CredentialStore>(
     Ok(())
 }
 
-fn listed_session_size(transport: &mut impl Transport, session_id: u32) -> Result<u32> {
-    transport.write(
-        &Command::List {
-            session_id: 0,
-            timestamp: 0,
-            retry: false,
-        }
-        .encode(),
-    )?;
-    let rsp = transport
-        .notify()
-        .map_err(|_| anyhow!("could not list recordings"))?;
-    let entries = decode_list_response(&rsp).map_err(|e| anyhow!(e))?;
-    entries
-        .into_iter()
-        .find(|e| e.session_id == session_id)
-        .map(|e| e.file_size)
-        .ok_or_else(|| anyhow!("session {session_id} is not listed on the device"))
-}
-
 pub(crate) fn part_path(out: &Path) -> PathBuf {
     let mut p = out.as_os_str().to_os_string();
     p.push(".part");
@@ -664,6 +515,11 @@ pub struct FakeDevice {
     pub interrupt_after: Option<usize>,
     pub recording_active: bool,
     notify_count: usize,
+    pub connect_count: usize,
+    pub drop_offset: Option<u32>,
+    pub retransmit_last: bool,
+    pub refuse_sync: bool,
+    dropped_once: bool,
 }
 
 impl FakeDevice {
@@ -687,6 +543,11 @@ impl FakeDevice {
             interrupt_after: None,
             recording_active: false,
             notify_count: 0,
+            connect_count: 0,
+            drop_offset: None,
+            retransmit_last: false,
+            refuse_sync: false,
+            dropped_once: false,
         }
     }
 
@@ -708,11 +569,13 @@ impl Transport for FakeDevice {
             local_name: None,
             services: Vec::new(),
             manufacturer_entries: vec![(MANUFACTURER_ID, self.manufacturer_data.clone())],
+            rssi: Some(-42),
         }])
     }
 
     fn connect(&mut self, _id: &str) -> Result<()> {
         self.connected = true;
+        self.connect_count += 1;
         Ok(())
     }
 
@@ -749,6 +612,13 @@ impl Transport for FakeDevice {
                 last_position,
                 file_size: _,
             } => {
+                let status = if self.refuse_sync { 1 } else { 0 };
+                let mut reply = session_id.to_le_bytes().to_vec();
+                reply.push(status);
+                self.notify_q.push(encode_command(28, &reply));
+                if self.refuse_sync {
+                    return Ok(());
+                }
                 let data = self
                     .recordings
                     .get(&session_id)
@@ -757,6 +627,11 @@ impl Transport for FakeDevice {
                 let mut offset = last_position as usize;
                 while offset < data.len() {
                     let end = (offset + 80).min(data.len());
+                    if self.drop_offset == Some(offset as u32) && !self.dropped_once {
+                        self.dropped_once = true;
+                        offset = end;
+                        continue;
+                    }
                     let pkt =
                         plaud_core::frame::encode_data_packet(&plaud_core::frame::DataPacket {
                             session_id,
@@ -764,6 +639,9 @@ impl Transport for FakeDevice {
                             data: data[offset..end].to_vec(),
                         })
                         .map_err(|e| anyhow!(e))?;
+                    if self.retransmit_last {
+                        self.notify_q.push(pkt.clone());
+                    }
                     self.notify_q.push(pkt);
                     offset = end;
                 }
@@ -771,7 +649,10 @@ impl Transport for FakeDevice {
                 tail.extend_from_slice(&0u16.to_le_bytes());
                 self.notify_q.push(encode_command(29, &tail));
             }
-            Command::Stop | Command::Delete { .. } | Command::Depair { .. } | Command::Storage => {}
+            Command::Stop => {
+                self.notify_q.push(encode_command(30, &0u32.to_le_bytes()));
+            }
+            Command::Delete { .. } | Command::Depair { .. } | Command::Storage => {}
             Command::SettingsRead { .. } | Command::SettingsWrite { .. } => {}
         }
         Ok(())
@@ -821,7 +702,7 @@ fn receipt_path(out: &Path) -> PathBuf {
     PathBuf::from(p)
 }
 
-pub(crate) fn write_receipt(
+pub fn write_receipt(
     out: &Path,
     device_id: &str,
     session_id: u32,

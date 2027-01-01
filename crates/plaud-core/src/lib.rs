@@ -18,7 +18,7 @@ pub use advertisement::{
     is_plaud_manufacturer_id, parse_advertisement, Advertisement, MANUFACTURER_ID,
     MANUFACTURER_IDS, NORDIC_MANUFACTURER_ID,
 };
-pub use command::Command;
+pub use command::{decode_sync_start_status, sync_start_refused, Command};
 pub use credentials::{contains_secret, CredentialStore, MemoryCredentialStore, SecretBytes};
 pub use error::{Error, Result};
 pub use ogg::{pack_ogg_opus, verify_ogg_opus};
@@ -29,3 +29,4 @@ pub use protocol_v20::{
     unwrap_session_secret, v20_private_key_store_key, v20_sn_sign_store_key, ProtocolV20,
     V20Notify, V20State,
 };
+pub use transfer::{IngestOutcome, TransferBuffer};

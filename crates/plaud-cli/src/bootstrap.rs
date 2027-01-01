@@ -695,6 +695,7 @@ mod tests {
                         bound: true,
                     }),
                 )],
+                rssi: None,
             }])
         }
 

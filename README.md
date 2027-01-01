@@ -48,7 +48,7 @@ A completed pull writes verified Ogg Opus and a receipt. The recording stays on 
 
 - **Sans-I/O protocol core**: Advertisement parser, ProtocolV10 state machine (`Disconnected` → `Connected` → `Handshaked` → `Transferring`), ProtocolV20 state machine (`Disconnected` → `PreHandshaking` → `Handshaking` → `Ready`), command codec, and RSA + ChaCha20-Poly1305 helpers, with no BLE or OS I/O in `plaud-core`.
 - **Protocol selection from `portVersion`**: `1..19` selects ProtocolV10, `20..29` selects ProtocolV20, and any other value is unreadable. `plaud-cli probe` prints the branch without pairing.
-- **CLI over BLE**: `scan`, `probe`, `pair`, `provision`, `bootstrap-keys`, `status`, `list`, `pull`, `delete`, and `depair`. Scan matches manufacturer id `0x0059` or `0x005D`, GATT service `0x1910`, or a local name that starts with `PLAUD`. `scan --all` prints a redacted line for every peripheral. Serial numbers stay out of scan output. `status`, `list`, `pull`, and `delete` pick ProtocolV10 or ProtocolV20 from `portVersion`, or from `--protocol v10|v20`.
+- **CLI over BLE**: `scan`, `probe`, `pair`, `provision`, `bootstrap-keys`, `status`, `list`, `pull`, `delete`, `depair`, and `tui`. Scan matches manufacturer id `0x0059` or `0x005D`, GATT service `0x1910`, or a local name that starts with `PLAUD`. `scan --all` prints a redacted line for every peripheral. Serial numbers stay out of scan output. `status`, `list`, `pull`, and `delete` pick ProtocolV10 or ProtocolV20 from `portVersion`, or from `--protocol v10|v20`. The TUI keeps one BLE session open while it is active.
 - **Resumable pull**: An interrupted download keeps `<out>.part` and `<out>.part.meta`. The same `pull` command resumes from the stored byte count and writes byte-identical Ogg Opus.
 - **Receipt-bound delete**: `delete --yes --ogg <file>` requires `<file>.receipt`, a matching SHA-256 digest, a listed recording length, a non-empty verified Ogg backup, and a device that is not recording.
 - **RFC 7845 Ogg Opus**: Each 20 ms, 80-byte frame advances the 48 kHz granule clock by 960. After `N` frames the final granule is `960 * N`, including `N = 0` and `N = 1`.
@@ -124,7 +124,7 @@ The package entry points are `packages/plaud-wasm/pkg/plaud_wasm.js` and `plaud_
 
 ## Usage
 
-Live commands need a Bluetooth adapter and a recorder that is advertising. Device ids come from `scan`. Replace the placeholders below with those values. `--size` is the `size=` field from `list`.
+Live commands need a Bluetooth adapter and a recorder that is advertising. Device ids come from `scan`. Replace the placeholders below with those values. `pull --size` is optional; when omitted, the CLI reads the listed length for `--session`.
 
 ### `plaud-cli`
 
@@ -133,7 +133,7 @@ plaud-cli --help
 ```
 
 ```text
-Usage: plaud-cli [OPTIONS] <COMMAND>
+Usage: plaud-cli [OPTIONS] [COMMAND]
 
 Commands:
   scan
@@ -146,6 +146,7 @@ Commands:
   pull
   delete
   depair
+  tui             Interactive terminal UI. Keeps one BLE session open while active
   help            Print this message or the help of the given subcommand(s)
 
 Options:
@@ -226,12 +227,15 @@ plaud-cli list --device <device-id>
 #### Pull, resume, receipts
 
 ```bash
+plaud-cli pull --device <device-id> --session <session>
 plaud-cli pull --device <device-id> --session <session> --size <size> --out rec.ogg
 ```
 
-`pull` lists recordings first and refuses a `--size` that does not match the listed length. Bytes append to `rec.ogg.part`. Metadata in `rec.ogg.part.meta` binds the partial to the device id, session, and size. A partial from another device or session is refused.
+`pull` lists recordings on the same BLE session. When `--size` is omitted, the listed length for `--session` is used; a missing session is an error. When `--size` is present, it must match the listed length. When `--out` is omitted, the file is `./<session>.ogg`. Bytes append to `<out>.part`. Metadata in `<out>.part.meta` binds the partial to the device id, session, and size. A partial from another device or session is refused.
 
-If Bluetooth drops, run the same command again. Resume starts at the current `.part` length (`lastPosition` on CMD 28). On ProtocolV10 success the CLI packs verified Ogg Opus to `rec.ogg`. On ProtocolV20 the `.part` holds the `PLAUD.AI` container; after the listed size arrives the CLI decrypts it with the keychain RSA private key, verifies Ogg Opus CRCs and structure, then writes `rec.ogg`. Both paths write `rec.ogg.receipt`, remove the `.part` files, send CMD 29 (stop transfer), and print `wrote rec.ogg`. Pull never sends CMD 30. The recording stays on the device.
+A duplicate notify (`offset` behind the current position) is ignored. A dropped-packet gap (`offset` ahead of the current position) sends CMD 29, waits for the stop reply, and restarts CMD 28 from the current position on the same connection, up to 3 consecutive no-progress restarts. A CMD 28 reply with status `> 0` fails with `device refused sync, status=...`.
+
+If Bluetooth drops, run the same command again. Resume starts at the current `.part` length (`lastPosition` on CMD 28). On ProtocolV10 success the CLI packs verified Ogg Opus to the output path. On ProtocolV20 the `.part` holds the `PLAUD.AI` container; after the listed size arrives the CLI decrypts it with the keychain RSA private key, verifies Ogg Opus CRCs and structure, then writes the Ogg file. Both paths write `<out>.receipt`, remove the `.part` files, send CMD 29 (stop transfer), and print `wrote <out>`. Pull never sends CMD 30. The recording stays on the device.
 
 Receipt format:
 
@@ -267,6 +271,33 @@ plaud-cli depair --device <device-id> --yes
 ```
 
 Confirmed depair sends CMD 5 with `clear_storage = false` and prints `depaired`.
+
+#### Interactive TUI
+
+```bash
+plaud-cli tui
+plaud-cli tui --device <device-id> --out ./recordings
+```
+
+`plaud-cli` with no subcommand also opens the TUI when stdin and stdout are an interactive TTY. When they are not a TTY, the CLI prints help and exits non-zero. `--out` defaults to `./recordings` and that directory is created on demand when pulling. The header and footer show the output path.
+
+The TUI scans, connects once, and reuses that BLE session for status, list, pull, and delete. Scripted subcommands still connect, run one command, and disconnect.
+
+| Key | Action |
+|---|---|
+| `↑`/`↓` or `j`/`k` | Move selection |
+| `g` / `G` | First / last row |
+| `Enter` | Connect (device picker) or pull the selected recording |
+| `p` | Pull the selected recording |
+| `a` | Pull recordings that are not already saved |
+| `r` | Refresh status and list; reconnect when disconnected |
+| `c` | Reconnect |
+| `d` | Delete the selected recording after `y` confirmation |
+| `b` | Return to the device picker |
+| `s` | Rescan |
+| `q` / `Esc` / `Ctrl-C` | Quit and restore the terminal |
+
+Delete still requires a verified local Ogg backup and matching receipt. Pull never deletes.
 
 ### `plaud-core` in Rust
 

@@ -38,6 +38,7 @@ fn hit(
         local_name: local_name.map(str::to_string),
         services: services.iter().map(|s| (*s).to_string()).collect(),
         manufacturer_entries,
+        rssi: None,
     }
 }
 
