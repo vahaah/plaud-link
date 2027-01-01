@@ -133,20 +133,27 @@ plaud-cli --help
 ```
 
 ```text
-Usage: plaud-cli <COMMAND>
+Usage: plaud-cli [OPTIONS] <COMMAND>
 
 Commands:
   scan
   probe
   pair
   provision
-  bootstrap-keys
+  bootstrap-keys  Fetch ProtocolV20 keys from the owner's account and store them in the OS keychain
   status
   list
   pull
   delete
   depair
+  help            Print this message or the help of the given subcommand(s)
+
+Options:
+      --debug  Trace BLE packet headers on stderr. Prints at most two write bytes and four notify bytes
+  -h, --help   Print help
 ```
+
+`--debug` is global. Write traces print only the first two packet bytes; notify traces print only the first four. Serials, bind tokens, `sn-sign`, RSA keys, session keys, and recording bytes stay out of that output.
 
 #### Scan and probe
 
