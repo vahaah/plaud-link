@@ -10,7 +10,7 @@ function frames(n) {
 const raw = frames(2);
 const ogg = wasm.pack_ogg(raw);
 const granule = wasm.verify_ogg(ogg);
-if (granule !== 1920) {
+if (typeof granule !== "number" || granule !== 1920) {
   throw new Error(`expected granule 1920, got ${granule}`);
 }
 

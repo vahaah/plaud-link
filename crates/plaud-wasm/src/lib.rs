@@ -41,9 +41,15 @@ pub fn pack_ogg(raw: &[u8]) -> Result<Vec<u8>, JsValue> {
 }
 
 #[wasm_bindgen]
-pub fn verify_ogg(bytes: &[u8]) -> Result<u32, JsValue> {
+pub fn verify_ogg(bytes: &[u8]) -> Result<f64, JsValue> {
     let info = verify_ogg_opus(bytes).map_err(js_err)?;
-    Ok(info.final_granule as u32)
+    Ok(js_granule(info.final_granule))
+}
+
+/// JavaScript numbers represent every granule this protocol can produce.
+/// A `u32` file size caps the sample count well below `Number.MAX_SAFE_INTEGER`.
+pub fn js_granule(granule: u64) -> f64 {
+    granule as f64
 }
 
 #[wasm_bindgen]
@@ -120,4 +126,19 @@ impl Default for WasmSession {
 
 fn js_err(err: plaud_core::Error) -> JsValue {
     JsValue::from_str(&err.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{js_granule, verify_ogg};
+    use plaud_core::ogg::pack_ogg_opus;
+
+    #[test]
+    fn verify_ogg_preserves_granule_above_u32() {
+        let granule = 4_294_968_000u64;
+        assert_eq!(granule as u32, 704);
+        assert_eq!(js_granule(granule), 4_294_968_000.0);
+        let ogg = pack_ogg_opus(&[0x11; 160]).unwrap();
+        assert_eq!(verify_ogg(&ogg).unwrap(), 1920.0);
+    }
 }

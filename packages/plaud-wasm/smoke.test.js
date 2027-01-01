@@ -7,7 +7,9 @@ const wasm = require("./pkg/plaud_wasm.js");
 test("wasm ogg granule matches core 960*N", () => {
   const raw = new Uint8Array(160).fill(0x22);
   const ogg = wasm.pack_ogg(raw);
-  expect(wasm.verify_ogg(ogg)).toBe(1920);
+  const granule = wasm.verify_ogg(ogg);
+  expect(typeof granule).toBe("number");
+  expect(granule).toBe(1920);
 });
 
 test("unconfirmed depair emits no CMD 5", () => {
