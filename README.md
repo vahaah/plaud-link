@@ -34,7 +34,7 @@
 
 This project is independent and is **not affiliated with, endorsed by, or supported by Plaud**.
 
-> **Status:** CI on `main` builds the workspace on Linux and macOS, runs the sans-I/O core tests (including invariants I1.1–I1.5), exercises `plaud-cli` against a fake transport, and loads `packages/plaud-wasm` in Bun and Node. A live NB-100 passive probe ([#2](https://github.com/vahaah/plaud-link/issues/2)) recorded `model=NB-100`, `portVersion=20`, `ProtocolV20` from manufacturer id `0x0059`. Interrupted pull and resume on a physical recorder ([#5](https://github.com/vahaah/plaud-link/issues/5)) and Expo Hermes WebAssembly load ([#6](https://github.com/vahaah/plaud-link/issues/6)) await maintainer hardware sign-off. `plaud-cli` auto-selects ProtocolV10 or ProtocolV20 from advertisement `portVersion`. ProtocolV20 needs `provision` to store `sn-sign` and an RSA private key in the OS keychain.
+> **Status:** CI on `main` builds the workspace on Linux and macOS, runs the sans-I/O core tests (including invariants I1.1–I1.5), exercises `plaud-cli` against a fake transport, and loads `packages/plaud-wasm` in Bun and Node. A live NB-100 passive probe ([#2](https://github.com/vahaah/plaud-link/issues/2)) recorded `model=NB-100`, `portVersion=20`, `ProtocolV20` from manufacturer id `0x0059`. Interrupted pull and resume on a physical recorder ([#5](https://github.com/vahaah/plaud-link/issues/5)) and Expo Hermes WebAssembly load ([#6](https://github.com/vahaah/plaud-link/issues/6)) await maintainer hardware sign-off. `plaud-cli` auto-selects ProtocolV10 or ProtocolV20 from advertisement `portVersion`. ProtocolV20 needs `bootstrap-keys` (or `provision`) to store `sn-sign` and an RSA private key in the OS keychain.
 
 ## About plaud-link
 
@@ -48,7 +48,7 @@ A completed pull writes verified Ogg Opus and a receipt. The recording stays on 
 
 - **Sans-I/O protocol core**: Advertisement parser, ProtocolV10 state machine (`Disconnected` → `Connected` → `Handshaked` → `Transferring`), ProtocolV20 state machine (`Disconnected` → `PreHandshaking` → `Handshaking` → `Ready`), command codec, and RSA + ChaCha20-Poly1305 helpers, with no BLE or OS I/O in `plaud-core`.
 - **Protocol selection from `portVersion`**: `1..19` selects ProtocolV10, `20..29` selects ProtocolV20, and any other value is unreadable. `plaud-cli probe` prints the branch without pairing.
-- **CLI over BLE**: `scan`, `probe`, `pair`, `provision`, `status`, `list`, `pull`, `delete`, and `depair`. Scan matches manufacturer id `0x0059` or `0x005D`, GATT service `0x1910`, or a local name that starts with `PLAUD`. `scan --all` prints a redacted line for every peripheral. Serial numbers stay out of scan output. `status`, `list`, `pull`, and `delete` pick ProtocolV10 or ProtocolV20 from `portVersion`, or from `--protocol v10|v20`.
+- **CLI over BLE**: `scan`, `probe`, `pair`, `provision`, `bootstrap-keys`, `status`, `list`, `pull`, `delete`, and `depair`. Scan matches manufacturer id `0x0059` or `0x005D`, GATT service `0x1910`, or a local name that starts with `PLAUD`. `scan --all` prints a redacted line for every peripheral. Serial numbers stay out of scan output. `status`, `list`, `pull`, and `delete` pick ProtocolV10 or ProtocolV20 from `portVersion`, or from `--protocol v10|v20`.
 - **Resumable pull**: An interrupted download keeps `<out>.part` and `<out>.part.meta`. The same `pull` command resumes from the stored byte count and writes byte-identical Ogg Opus.
 - **Receipt-bound delete**: `delete --yes --ogg <file>` requires `<file>.receipt`, a matching SHA-256 digest, a listed recording length, a non-empty verified Ogg backup, and a device that is not recording.
 - **RFC 7845 Ogg Opus**: Each 20 ms, 80-byte frame advances the 48 kHz granule clock by 960. After `N` frames the final granule is `960 * N`, including `N = 0` and `N = 1`.
@@ -60,7 +60,7 @@ A completed pull writes verified Ogg Opus and a receipt. The recording stays on 
 | Path | Role |
 |---|---|
 | [`crates/plaud-core`](./crates/plaud-core) | Sans-I/O ProtocolV10/V20 codec, transfer resume, RFC 7845 Ogg Opus packager, credential trait, settings guards |
-| [`crates/plaud-cli`](./crates/plaud-cli) | `plaud-cli` binary: `btleplug` transport, OS keychain, scan/pair/list/pull/delete |
+| [`crates/plaud-cli`](./crates/plaud-cli) | `plaud-cli` binary: `btleplug` transport, OS keychain, scan/pair/bootstrap-keys/list/pull/delete |
 | [`crates/plaud-wasm`](./crates/plaud-wasm) | `wasm-bindgen` crate that wraps `plaud-core` for JavaScript |
 | [`packages/plaud-wasm`](./packages/plaud-wasm) | npm package (`plaud-wasm` 0.1.0) with Node `wasm-pack` output, Bun tests, and smoke scripts |
 
@@ -140,6 +140,7 @@ Commands:
   probe
   pair
   provision
+  bootstrap-keys
   status
   list
   pull
@@ -187,7 +188,17 @@ A recorder that is connected to iPhone usually stops advertising to the Mac.
 
 #### Provision, pair, status, list
 
-ProtocolV20 devices need owner credentials before a session can start. `provision` reads `sn-sign` and the RSA private key from files (or `-` for stdin). It does not accept those secrets as flag values, because argv leaks into shell history and `ps`. Success prints `provisioned` and writes nothing else. Delete the temporary export files after the OS keychain write succeeds.
+ProtocolV20 devices need owner credentials before a session can start. Prefer `bootstrap-keys`: it reads the `pld_ut` user token from stdin (or `--token-file`, including `-`), talks only to `https://*.plaud.ai`, and writes `sn-sign` plus the RSA private key into the OS keychain. The token never appears in argv, shell history, or `ps`. Nothing secret is written to disk. Success prints `provisioned`.
+
+Copy `pld_ut` from the account website: DevTools → Application → Cookies. On macOS:
+
+```bash
+pbpaste | plaud-cli bootstrap-keys --device "$PLAUD_DEV"
+```
+
+`--api-base` defaults to `https://api.plaud.ai`. A JSON `status` of `-302` may redirect once to another `https://*.plaud.ai` host. If the account lists more than one recorder, the CLI matches the scanned BLE advertisement serial for `--device` and never prints that serial.
+
+`provision` remains available when `sn-sign` and the RSA private key already exist as files (or `-` for stdin). It does not accept those secrets as flag values. Delete the temporary export files after the OS keychain write succeeds.
 
 ```bash
 plaud-cli provision --device <device-id> --sn-sign-file sn-sign.hex --private-key-file owner.pem

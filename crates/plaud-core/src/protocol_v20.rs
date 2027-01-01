@@ -6,7 +6,7 @@ use crate::credentials::{CredentialStore, SecretBytes};
 use crate::error::{Error, Result};
 use crate::ogg::{pack_ogg_opus, verify_ogg_opus};
 use crate::protocol_v10::token_from_secret;
-use chacha20::cipher::{KeyIvInit, StreamCipher};
+use chacha20::cipher::{KeyIvInit, StreamCipher, StreamCipherSeek};
 use chacha20::ChaCha20;
 use chacha20poly1305::aead::{Aead, KeyInit, Payload};
 use chacha20poly1305::{ChaCha20Poly1305, Nonce};
@@ -195,8 +195,35 @@ pub fn encrypt_container(
     header[144..148].copy_from_slice(&0u32.to_le_bytes());
     header[256..512].copy_from_slice(&wrapped);
     let mut body = ogg.to_vec();
-    let mut cipher = ChaCha20::new(content_key.into(), nonce.into());
-    cipher.apply_keystream(&mut body);
+    apply_container_keystream(content_key, nonce, 0, 0, &mut body);
+    header.extend_from_slice(&body);
+    Ok(header)
+}
+
+/// Same as [`encrypt_container`], with an explicit ChaCha20 block `counter`.
+pub fn encrypt_container_counter(
+    public: &PublicKey,
+    content_key: &[u8; 32],
+    nonce: &[u8; 12],
+    ogg: &[u8],
+    counter: u32,
+) -> Result<Vec<u8>> {
+    let wrapped = public
+        .pkcs1v15_encrypt(content_key)
+        .map_err(|_| Error::Crypto)?;
+    if wrapped.len() != 256 {
+        return Err(Error::Crypto);
+    }
+    let mut header = vec![0u8; CONTAINER_HEADER];
+    header[0..8].copy_from_slice(CONTAINER_MAGIC);
+    header[8..10].copy_from_slice(&1u16.to_le_bytes());
+    header[10..12].copy_from_slice(&(CONTAINER_HEADER as u16).to_le_bytes());
+    header[128..132].copy_from_slice(&counter.to_le_bytes());
+    header[132..144].copy_from_slice(nonce);
+    header[144..148].copy_from_slice(&0u32.to_le_bytes());
+    header[256..512].copy_from_slice(&wrapped);
+    let mut body = ogg.to_vec();
+    apply_container_keystream(content_key, nonce, counter, 0, &mut body);
     header.extend_from_slice(&body);
     Ok(header)
 }
@@ -222,14 +249,23 @@ pub fn encrypt_container_frames(
     header[144..148].copy_from_slice(&segment_size.to_le_bytes());
     header[256..512].copy_from_slice(&wrapped);
     let mut body = frames.to_vec();
-    apply_container_keystream(content_key, nonce, segment_size, &mut body);
+    apply_container_keystream(content_key, nonce, 0, segment_size, &mut body);
     header.extend_from_slice(&body);
     Ok(header)
 }
 
-fn apply_container_keystream(key: &[u8; 32], nonce: &[u8; 12], segment_size: u32, body: &mut [u8]) {
+fn apply_container_keystream(
+    key: &[u8; 32],
+    nonce: &[u8; 12],
+    counter: u32,
+    segment_size: u32,
+    body: &mut [u8],
+) {
     if segment_size == 0 {
         let mut cipher = ChaCha20::new(key.into(), nonce.into());
+        if counter != 0 {
+            cipher.seek(u64::from(counter).saturating_mul(64));
+        }
         cipher.apply_keystream(body);
         return;
     }
@@ -252,6 +288,7 @@ pub fn decrypt_container(private: &PrivateKey, container: &[u8]) -> Result<Vec<u
     if version != 1 || header_size != CONTAINER_HEADER {
         return Err(Error::Container);
     }
+    let counter = u32::from_le_bytes(container[128..132].try_into().unwrap());
     let mut nonce = [0u8; 12];
     nonce.copy_from_slice(&container[132..144]);
     let segment_size = u32::from_le_bytes(container[144..148].try_into().unwrap());
@@ -265,17 +302,17 @@ pub fn decrypt_container(private: &PrivateKey, container: &[u8]) -> Result<Vec<u
     let mut content_key = [0u8; 32];
     content_key.copy_from_slice(&key_plain[key_plain.len() - 32..]);
     let mut body = container[CONTAINER_HEADER..].to_vec();
-    apply_container_keystream(&content_key, &nonce, segment_size, &mut body);
+    apply_container_keystream(&content_key, &nonce, counter, segment_size, &mut body);
     content_key.zeroize();
-    finish_container_audio(&body)
+    finish_container_audio(&body, segment_size)
 }
 
-fn finish_container_audio(body: &[u8]) -> Result<Vec<u8>> {
+fn finish_container_audio(body: &[u8], segment_size: u32) -> Result<Vec<u8>> {
     if body.starts_with(b"OggS") {
         verify_ogg_opus(body)?;
         return Ok(body.to_vec());
     }
-    if !body.is_empty() && body.len() % 80 == 0 {
+    if segment_size > 0 && !body.is_empty() && body.len() % 80 == 0 {
         let ogg = pack_ogg_opus(body)?;
         verify_ogg_opus(&ogg)?;
         return Ok(ogg);
@@ -485,6 +522,7 @@ pub struct ProtocolV20 {
     send_seq: u32,
     recv_seq: u32,
     session_chunks: ChunkBuf,
+    cnf_chunks: ChunkBuf,
 }
 
 impl fmt::Debug for ProtocolV20 {
@@ -522,6 +560,7 @@ impl ProtocolV20 {
             send_seq: SEND_SEQ_START,
             recv_seq: 0,
             session_chunks: ChunkBuf::new(),
+            cnf_chunks: ChunkBuf::new(),
         }
     }
 
@@ -604,6 +643,9 @@ impl ProtocolV20 {
         let (cmd, total, index, data) = chunk_cmd(bytes).ok_or(Error::InvalidFrame)?;
         match cmd {
             CMD_PRE_HANDSHAKE_CNF => {
+                if self.cnf_chunks.push(total, index, data)?.is_none() {
+                    return Ok(V20Notify::Progress);
+                }
                 let pem = self.public_pem.as_ref().ok_or(Error::CredentialMissing)?;
                 self.pending_writes
                     .extend(encode_chunked(CMD_RSA_PUBLIC_KEY, pem.as_bytes())?);
@@ -738,6 +780,7 @@ impl ProtocolV20 {
         self.send_seq = SEND_SEQ_START;
         self.recv_seq = 0;
         self.session_chunks.clear();
+        self.cnf_chunks.clear();
         self.recording_active = false;
     }
 

@@ -6,10 +6,11 @@ use plaud_core::frame::encode_command;
 use plaud_core::ogg::pack_ogg_opus;
 use plaud_core::protocol::{select_protocol, ProtocolKind};
 use plaud_core::protocol_v20::{
-    decrypt_container, encode_chunked, encrypt_container, encrypt_container_frames, handshake_v20,
-    open_packet, parse_private_key_pem, parse_sn_sign, seal_packet, unwrap_session,
-    unwrap_session_secret, v20_private_key_store_key, v20_sn_sign_store_key, wrap_session,
-    wrap_session_secret, ProtocolV20, SessionKeys, V20Notify, V20State,
+    decrypt_container, encode_chunked, encrypt_container, encrypt_container_counter,
+    encrypt_container_frames, handshake_v20, open_packet, parse_private_key_pem, parse_sn_sign,
+    public_key_pem, seal_packet, unwrap_session, unwrap_session_secret, v20_private_key_store_key,
+    v20_sn_sign_store_key, wrap_session, wrap_session_secret, ProtocolV20, SessionKeys, V20Notify,
+    V20State,
 };
 use proptest::prelude::*;
 use rsa::pkcs1::{EncodeRsaPrivateKey, LineEnding};
@@ -154,8 +155,198 @@ fn protocol_v20_container_packs_segmented_opus_frames() {
     let (private, public) = keys();
     let raw = frames(2);
     let container = encrypt_container_frames(&public, &[5u8; 32], &[6u8; 12], &raw, 80).unwrap();
+    assert_eq!(
+        u32::from_le_bytes(container[144..148].try_into().unwrap()),
+        80
+    );
     let ogg = decrypt_container(&private, &container).unwrap();
     assert_eq!(ogg, pack_ogg_opus(&raw).unwrap());
+    plaud_core::verify_ogg_opus(&ogg).unwrap();
+}
+
+#[test]
+fn protocol_v20_container_decrypts_from_header_counter() {
+    let (private, public) = keys();
+    let ogg = pack_ogg_opus(&frames(2)).unwrap();
+    let container = encrypt_container_counter(&public, &[3u8; 32], &[4u8; 12], &ogg, 7).unwrap();
+    assert_eq!(
+        u32::from_le_bytes(container[128..132].try_into().unwrap()),
+        7
+    );
+    assert_eq!(
+        u32::from_le_bytes(container[144..148].try_into().unwrap()),
+        0
+    );
+    let plain = decrypt_container(&private, &container).unwrap();
+    assert_eq!(plain, ogg);
+}
+
+#[test]
+fn protocol_v20_fe10_chunks_sn_sign_without_type_prefix() {
+    let (private, _) = keys();
+    let mut store = MemoryCredentialStore::new();
+    store
+        .put(
+            &v20_sn_sign_store_key("dev"),
+            SecretBytes::new(vec![0xAB; 256]),
+        )
+        .unwrap();
+    store
+        .put(
+            &v20_private_key_store_key("dev"),
+            SecretBytes::new(pem_pkcs8(&private).into_bytes()),
+        )
+        .unwrap();
+    store
+        .put(
+            "dev",
+            SecretBytes::new(b"0123456789abcdef0123456789abcdef".to_vec()),
+        )
+        .unwrap();
+    let mut sm = ProtocolV20::new();
+    sm.load_credentials(&store, "dev").unwrap();
+    sm.on_connected().unwrap();
+    sm.start_pre_handshake().unwrap();
+    let writes = sm.take_writes();
+    assert_eq!(writes.len(), 3);
+    let mut joined = Vec::new();
+    for (i, pkt) in writes.iter().enumerate() {
+        assert_ne!(pkt[0], 0x01);
+        assert_eq!(u16::from_le_bytes([pkt[0], pkt[1]]), 65040);
+        assert_eq!(pkt[2], 3);
+        assert_eq!(pkt[3], i as u8);
+        assert!(pkt.len() <= 104);
+        assert!(pkt.len() > 4);
+        joined.extend_from_slice(&pkt[4..]);
+    }
+    assert_eq!(joined, vec![0xAB; 256]);
+    assert!(writes[0][4..].len() <= 100);
+    assert!(writes[1][4..].len() <= 100);
+    assert!(writes[2][4..].len() <= 100);
+}
+
+#[test]
+fn protocol_v20_fe11_sends_chunked_public_key_pem() {
+    let (private, _) = keys();
+    let mut store = MemoryCredentialStore::new();
+    store
+        .put(
+            &v20_sn_sign_store_key("dev"),
+            SecretBytes::new(vec![0xCD; 256]),
+        )
+        .unwrap();
+    store
+        .put(
+            &v20_private_key_store_key("dev"),
+            SecretBytes::new(pem_pkcs8(&private).into_bytes()),
+        )
+        .unwrap();
+    store
+        .put(
+            "dev",
+            SecretBytes::new(b"0123456789abcdef0123456789abcdef".to_vec()),
+        )
+        .unwrap();
+    let mut sm = ProtocolV20::new();
+    sm.load_credentials(&store, "dev").unwrap();
+    sm.on_connected().unwrap();
+    sm.start_pre_handshake().unwrap();
+    let _ = sm.take_writes();
+    assert_eq!(
+        sm.handle_notify(&[0x11, 0xFE, 1, 0]).unwrap(),
+        V20Notify::PublicKeyRequested
+    );
+    let writes = sm.take_writes();
+    assert!(!writes.is_empty());
+    let mut pem = Vec::new();
+    for (i, pkt) in writes.iter().enumerate() {
+        assert_ne!(pkt[0], 0x01);
+        assert_eq!(u16::from_le_bytes([pkt[0], pkt[1]]), 65042);
+        assert_eq!(pkt[2] as usize, writes.len());
+        assert_eq!(pkt[3], i as u8);
+        assert!(pkt[4..].len() <= 100);
+        pem.extend_from_slice(&pkt[4..]);
+    }
+    let expected = public_key_pem(&private).unwrap();
+    assert_eq!(pem, expected.as_bytes());
+    assert!(expected.contains("BEGIN RSA PUBLIC KEY") || expected.contains("BEGIN PUBLIC KEY"));
+}
+
+#[test]
+fn protocol_v20_fe12_reassembles_out_of_order_and_unwraps() {
+    let (private, public) = keys();
+    let mut store = MemoryCredentialStore::new();
+    store
+        .put(
+            &v20_sn_sign_store_key("dev"),
+            SecretBytes::new(vec![0xEF; 256]),
+        )
+        .unwrap();
+    store
+        .put(
+            &v20_private_key_store_key("dev"),
+            SecretBytes::new(pem_pkcs1(&private).into_bytes()),
+        )
+        .unwrap();
+    store
+        .put(
+            "dev",
+            SecretBytes::new(b"0123456789abcdef0123456789abcdef".to_vec()),
+        )
+        .unwrap();
+    let mut sm = ProtocolV20::new();
+    sm.load_credentials(&store, "dev").unwrap();
+    sm.on_connected().unwrap();
+    sm.start_pre_handshake().unwrap();
+    let _ = sm.take_writes();
+    let session = SessionKeys {
+        key: [7u8; 32],
+        nonce: [8u8; 12],
+        aad: [9u8; 12],
+    };
+    let wrapped = wrap_session_secret(&public, &session).unwrap();
+    let mut chunks = encode_chunked(65042, &wrapped).unwrap();
+    assert!(chunks.len() > 1);
+    chunks.reverse();
+    let mut last = V20Notify::Progress;
+    for chunk in chunks {
+        last = sm.handle_notify(&chunk).unwrap();
+    }
+    assert_eq!(last, V20Notify::SessionEstablished);
+    assert_eq!(sm.state, V20State::Handshaking);
+    let hs = sm.take_writes();
+    assert_eq!(hs.len(), 1);
+    let seq = u32::from_le_bytes(hs[0][0..4].try_into().unwrap());
+    assert_eq!(seq, 2);
+    let (opened, plain) = open_packet(&session, &hs[0], 1).unwrap();
+    assert_eq!(opened, 2);
+    assert_eq!(u16::from_le_bytes([plain[1], plain[2]]), 1);
+}
+
+#[test]
+fn protocol_v20_outgoing_seq_starts_at_2() {
+    let (private, _) = keys();
+    let (mut sm, session) = ready_machine(&private, false);
+    sm.request_status().unwrap();
+    let writes = sm.take_writes();
+    let seq = u32::from_le_bytes(writes[0][0..4].try_into().unwrap());
+    assert_eq!(seq, 3);
+    let (_seq, plain) = open_packet(&session, &writes[0], 2).unwrap();
+    assert_eq!(u16::from_le_bytes([plain[1], plain[2]]), 3);
+}
+
+#[test]
+fn protocol_v20_unwrap_accepts_56_byte_and_extended_payloads() {
+    let (private, public) = keys();
+    let session = SessionKeys {
+        key: [1u8; 32],
+        nonce: [2u8; 12],
+        aad: [3u8; 12],
+    };
+    let short = wrap_session(&public, &session).unwrap();
+    assert_eq!(unwrap_session_secret(&private, &short).unwrap(), session);
+    let extended = wrap_session_secret(&public, &session).unwrap();
+    assert_eq!(unwrap_session_secret(&private, &extended).unwrap(), session);
 }
 
 #[test]
