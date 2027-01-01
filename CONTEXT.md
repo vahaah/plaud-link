@@ -6,6 +6,7 @@
 | portVersion | Advertisement bytes 18-19 of manufacturer data `0x0059` or `0x005D` |
 | ProtocolV10 | Plaintext GATT `0x1910` protocol used when portVersion is below 20 |
 | ProtocolV20 | RSA-wrapped ChaCha20-Poly1305 session used when portVersion is 20 or above |
+| sn-sign | Device serial signature sent as PRE_HANDSHAKE 65040 chunks |
 | bind token | 32-byte handshake secret stored in the credential store |
 | CMD 28 | Start or resume a file pull from `lastPosition` |
 | CMD 29 | Stop transfer |

@@ -1,6 +1,7 @@
 pub mod ble;
 pub mod ble_notify;
 pub mod part;
+pub mod v20;
 
 use anyhow::{anyhow, Result};
 use plaud_core::advertisement::{
@@ -20,6 +21,7 @@ use std::collections::HashMap;
 use std::fmt;
 use std::fs;
 use std::path::{Path, PathBuf};
+pub use v20::{pair_v20, provision, FakeDeviceV20};
 
 pub trait Transport {
     fn scan(&mut self) -> Result<Vec<ScanHit>>;
@@ -263,12 +265,54 @@ pub fn probe_note(transport: &mut impl Transport) -> Result<String> {
     Ok("model=unknown portVersion=unreadable branch=unreadable".into())
 }
 
+pub fn parse_protocol_override(value: Option<&str>) -> Result<Option<ProtocolKind>> {
+    match value {
+        None => Ok(None),
+        Some("v10") | Some("V10") | Some("10") => Ok(Some(ProtocolKind::V10)),
+        Some("v20") | Some("V20") | Some("20") => Ok(Some(ProtocolKind::V20)),
+        Some(other) => Err(anyhow!("unsupported --protocol {other}")),
+    }
+}
+
+pub fn detect_protocol(
+    transport: &mut impl Transport,
+    device_id: &str,
+    override_kind: Option<ProtocolKind>,
+) -> Result<ProtocolKind> {
+    if let Some(kind) = override_kind {
+        return Ok(kind);
+    }
+    let hits = transport.scan()?;
+    for hit in hits {
+        if hit.id != device_id {
+            continue;
+        }
+        if let Some(ad) = parsed_plaud_advertisement(&hit) {
+            return select_protocol(ad.port_version).map_err(|e| anyhow!(e));
+        }
+    }
+    Ok(ProtocolKind::V10)
+}
+
 pub fn pair<S: CredentialStore>(
     transport: &mut impl Transport,
     store: &mut S,
     device_id: &str,
     token: SecretBytes,
 ) -> Result<String> {
+    pair_with_protocol(transport, store, device_id, token, None)
+}
+
+pub fn pair_with_protocol<S: CredentialStore>(
+    transport: &mut impl Transport,
+    store: &mut S,
+    device_id: &str,
+    token: SecretBytes,
+    protocol: Option<ProtocolKind>,
+) -> Result<String> {
+    if detect_protocol(transport, device_id, protocol)? == ProtocolKind::V20 {
+        return pair_v20(transport, store, device_id, token);
+    }
     transport.connect(device_id)?;
     let token_bytes = token_from_secret(&token).map_err(|e| anyhow!(e))?;
     transport.write(&Command::Handshake { token: token_bytes }.encode())?;
@@ -288,6 +332,18 @@ pub fn status<S: CredentialStore>(
     store: &S,
     device_id: &str,
 ) -> Result<String> {
+    status_with_protocol(transport, store, device_id, None)
+}
+
+pub fn status_with_protocol<S: CredentialStore>(
+    transport: &mut impl Transport,
+    store: &S,
+    device_id: &str,
+    protocol: Option<ProtocolKind>,
+) -> Result<String> {
+    if detect_protocol(transport, device_id, protocol)? == ProtocolKind::V20 {
+        return v20::status_v20(transport, store, device_id);
+    }
     handshake(transport, store, device_id)?;
     transport.write(&Command::Status.encode())?;
     let rsp = transport.notify()?;
@@ -301,6 +357,18 @@ pub fn list<S: CredentialStore>(
     store: &S,
     device_id: &str,
 ) -> Result<String> {
+    list_with_protocol(transport, store, device_id, None)
+}
+
+pub fn list_with_protocol<S: CredentialStore>(
+    transport: &mut impl Transport,
+    store: &S,
+    device_id: &str,
+    protocol: Option<ProtocolKind>,
+) -> Result<String> {
+    if detect_protocol(transport, device_id, protocol)? == ProtocolKind::V20 {
+        return v20::list_v20(transport, store, device_id);
+    }
     handshake(transport, store, device_id)?;
     transport.write(
         &Command::List {
@@ -328,6 +396,24 @@ pub fn pull<S: CredentialStore>(
     file_size: u32,
     out_path: &Path,
 ) -> Result<String> {
+    pull_with_protocol(
+        transport, store, device_id, session_id, file_size, out_path, None,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn pull_with_protocol<S: CredentialStore>(
+    transport: &mut impl Transport,
+    store: &S,
+    device_id: &str,
+    session_id: u32,
+    file_size: u32,
+    out_path: &Path,
+    protocol: Option<ProtocolKind>,
+) -> Result<String> {
+    if detect_protocol(transport, device_id, protocol)? == ProtocolKind::V20 {
+        return v20::pull_v20(transport, store, device_id, session_id, file_size, out_path);
+    }
     handshake(transport, store, device_id)?;
     let listed_size = match listed_session_size(transport, session_id) {
         Ok(size) => size,
@@ -419,8 +505,42 @@ pub fn delete<S: CredentialStore>(
     verified_ogg: Option<&[u8]>,
     receipt_path: Option<&Path>,
 ) -> Result<String> {
+    delete_with_protocol(
+        transport,
+        store,
+        device_id,
+        session_id,
+        confirmed,
+        verified_ogg,
+        receipt_path,
+        None,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn delete_with_protocol<S: CredentialStore>(
+    transport: &mut impl Transport,
+    store: &S,
+    device_id: &str,
+    session_id: u32,
+    confirmed: bool,
+    verified_ogg: Option<&[u8]>,
+    receipt_path: Option<&Path>,
+    protocol: Option<ProtocolKind>,
+) -> Result<String> {
     if !confirmed {
         return Ok("delete requires --yes".into());
+    }
+    if detect_protocol(transport, device_id, protocol)? == ProtocolKind::V20 {
+        return v20::delete_v20(
+            transport,
+            store,
+            device_id,
+            session_id,
+            confirmed,
+            verified_ogg,
+            receipt_path,
+        );
     }
     handshake(transport, store, device_id)?;
     transport.write(&Command::Status.encode())?;
@@ -522,7 +642,7 @@ fn listed_session_size(transport: &mut impl Transport, session_id: u32) -> Resul
         .ok_or_else(|| anyhow!("session {session_id} is not listed on the device"))
 }
 
-fn part_path(out: &Path) -> PathBuf {
+pub(crate) fn part_path(out: &Path) -> PathBuf {
     let mut p = out.as_os_str().to_os_string();
     p.push(".part");
     PathBuf::from(p)
@@ -678,14 +798,14 @@ pub fn redact_output(text: &str, secret: &SecretBytes) -> String {
     text.replace(needle.as_ref(), "[redacted]")
 }
 
-struct PullReceipt {
-    device_id: String,
-    session_id: u32,
-    raw_len: u32,
-    sha256: String,
+pub(crate) struct PullReceipt {
+    pub(crate) device_id: String,
+    pub(crate) session_id: u32,
+    pub(crate) raw_len: u32,
+    pub(crate) sha256: String,
 }
 
-fn sha256_hex(bytes: &[u8]) -> String {
+pub(crate) fn sha256_hex(bytes: &[u8]) -> String {
     let digest = Sha256::digest(bytes);
     digest.iter().map(|b| format!("{b:02x}")).collect()
 }
@@ -696,7 +816,7 @@ fn receipt_path(out: &Path) -> PathBuf {
     PathBuf::from(p)
 }
 
-fn write_receipt(
+pub(crate) fn write_receipt(
     out: &Path,
     device_id: &str,
     session_id: u32,
@@ -737,7 +857,7 @@ fn parse_receipt(text: &str) -> Result<PullReceipt> {
     })
 }
 
-fn load_receipt(
+pub(crate) fn load_receipt(
     device_id: &str,
     session_id: u32,
     ogg: &[u8],

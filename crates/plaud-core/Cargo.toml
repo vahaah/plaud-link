@@ -13,6 +13,7 @@ zeroize.workspace = true
 rsa = { version = "0.10", features = ["pkcs1v15"] }
 chacha20 = "0.9"
 chacha20poly1305 = "0.10"
+hex.workspace = true
 
 [dev-dependencies]
 proptest.workspace = true

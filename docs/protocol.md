@@ -35,6 +35,19 @@ Data: `[0x02][session u32][offset u32][len u8][bytes]`.
 - 29 stop
 - 30 delete (confirmation required)
 
-## ProtocolV20 (synthetic)
+## ProtocolV20
 
-RSA PKCS#1 v1.5 unwrap of key[32] + nonce[12] + AAD[12], then ChaCha20-Poly1305 packets. `PLAUD.AI` container: 512-byte header, content key wrapped at offset 256, body ChaCha20. Tests generate ephemeral RSA keys; no vendor keys are stored.
+`portVersion` 20 or above uses an RSA-wrapped ChaCha20-Poly1305 session. Live NB-100 advertisements report `portVersion=20`.
+
+Pre-handshake, before the bind-token handshake:
+
+1. Send `sn-sign` as `PRE_HANDSHAKE` (`65040` / `0xFE10`) chunks: `[cmd u16 LE][total u8][index u8][<=100 bytes]`.
+2. If the device answers `65041` / `0xFE11`, send the owner RSA public key PEM as `RSA_PUBLIC_KEY` (`65042` / `0xFE12`) chunks. A device that already holds the key skips this step.
+3. Reassemble `0xFE12` session-secret chunks, RSA PKCS#1 v1.5 unwrap key[32] + nonce[12] + AAD[12], and verify the trailing ChaCha20-Poly1305 payload decrypts to `PLAUD.AI`.
+4. From then on every packet is `seq u32 LE || ChaCha20-Poly1305(seq || frame)`. The sender sequence starts at 2. Receivers drop a sequence that is not strictly greater than the last accepted value.
+
+After the session is up, the existing commands run encrypted: handshake CMD 1, status, list, pull CMD 28, stop CMD 29, and delete CMD 30. Pull never sends CMD 30.
+
+`PLAUD.AI` container: 512-byte header, content key wrapped at offset 256, body ChaCha20. Segment size 0 decrypts the body as one stream (Ogg Opus). A non-zero segment size decrypts each segment independently; 80-byte Opus segments are packed into Ogg. Tests generate ephemeral RSA keys; no vendor keys are stored.
+
+`plaud-cli provision` stores `sn-sign` and the RSA private key in the OS keychain. Status, list, pull, and delete then auto-select ProtocolV20 from the advertisement `portVersion`.

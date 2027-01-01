@@ -11,6 +11,9 @@ pub const CMD_LIST: u16 = 26;
 pub const CMD_PULL: u16 = 28;
 pub const CMD_STOP: u16 = 29;
 pub const CMD_DELETE: u16 = 30;
+pub const CMD_PRE_HANDSHAKE: u16 = 65040;
+pub const CMD_PRE_HANDSHAKE_CNF: u16 = 65041;
+pub const CMD_RSA_PUBLIC_KEY: u16 = 65042;
 
 #[derive(Clone, PartialEq, Eq)]
 pub enum Command {
@@ -308,6 +311,55 @@ pub fn decode_list_response(bytes: &[u8]) -> Result<Vec<RecordingEntry>> {
         off += 8;
     }
     Ok(entries)
+}
+
+/// ProtocolV20 list replies echo a timestamp, then `total`, `index`, and 10-byte entries.
+pub fn decode_list_response_v20(bytes: &[u8]) -> Result<Vec<RecordingEntry>> {
+    let frame = decode_frame(bytes)?;
+    if frame.command != CMD_LIST {
+        return Err(Error::InvalidFrame);
+    }
+    if frame.payload.len() >= 8 {
+        let count = u16::from_le_bytes([frame.payload[4], frame.payload[5]]) as usize;
+        let rest = frame.payload.len() - 8;
+        let entry_size = if count == 0 {
+            0
+        } else if rest == count * 10 {
+            10
+        } else if rest == count * 8 {
+            8
+        } else {
+            0
+        };
+        if count == 0 || entry_size != 0 {
+            let mut entries = Vec::with_capacity(count);
+            let mut off = 8;
+            for _ in 0..count {
+                entries.push(RecordingEntry {
+                    session_id: u32::from_le_bytes(frame.payload[off..off + 4].try_into().unwrap()),
+                    file_size: u32::from_le_bytes(
+                        frame.payload[off + 4..off + 8].try_into().unwrap(),
+                    ),
+                });
+                off += entry_size;
+            }
+            return Ok(entries);
+        }
+    }
+    decode_list_response(bytes)
+}
+
+pub fn encode_list_response_v20(entries: &[RecordingEntry]) -> Vec<u8> {
+    let mut payload = Vec::new();
+    payload.extend_from_slice(&0u32.to_le_bytes());
+    payload.extend_from_slice(&(entries.len() as u16).to_le_bytes());
+    payload.extend_from_slice(&0u16.to_le_bytes());
+    for e in entries {
+        payload.extend_from_slice(&e.session_id.to_le_bytes());
+        payload.extend_from_slice(&e.file_size.to_le_bytes());
+        payload.extend_from_slice(&0u16.to_le_bytes());
+    }
+    encode_command(CMD_LIST, &payload)
 }
 
 pub fn encode_list_response(entries: &[RecordingEntry]) -> Vec<u8> {

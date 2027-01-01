@@ -14,7 +14,7 @@ A recorder that is connected to iPhone usually stops advertising to the Mac.
 2. Wake the recorder so it advertises again.
 3. On macOS, grant Bluetooth to the terminal in **System Settings → Privacy & Security → Bluetooth**. If macOS aborts an unsigned binary, use a signed `.app` bundle or Linux with BlueZ.
 4. Run `plaud-cli probe` and `plaud-cli scan --all` before pairing. `scan --all` reports `peripherals=0` when the adapter sees nothing, and otherwise prints a redacted line per peripheral (`id`, name, services, manufacturer id and payload length). Serial bytes stay out of that output.
-5. `portVersion = 10` uses ProtocolV10. If `pair` is rejected, export recordings in the Plaud app, unbind the recorder there, then retry. `portVersion >= 20` selects ProtocolV20.
+5. `portVersion = 10` uses ProtocolV10. If `pair` is rejected, export recordings from the recorder's existing bind, unbind there, then retry. `portVersion >= 20` selects ProtocolV20 and needs `plaud-cli provision` before `status`, `list`, `pull`, or `delete`.
 
 ## Issue #2 — passive portVersion probe
 
@@ -32,11 +32,16 @@ Recorded live NB-100 result (macOS CoreBluetooth passive probe, no serials or de
 ## Issue #5 — live pull with resume
 
 1. `plaud-cli scan`
-2. `plaud-cli pair --device <id>`
-3. `plaud-cli list --device <id>` and `plaud-cli status --device <id>`
-4. Start `plaud-cli pull ...`, interrupt Bluetooth, then run the same pull again.
-5. Confirm the output is verified Ogg Opus and the recording is still on the device.
-6. Confirm `delete` and depair do nothing without `--yes`.
+2. If `portVersion` is 20 or above, provision ProtocolV20 credentials from files (never from command-line secret values):
+   `plaud-cli provision --device <id> --sn-sign-file sn-sign.bin --private-key-file owner.pem`
+   Then `plaud-cli pair --device <id>` so the bind token is stored. Delete the temporary export files after the keychain write succeeds.
+3. If `portVersion` is below 20, `plaud-cli pair --device <id>`.
+4. `plaud-cli list --device <id>` and `plaud-cli status --device <id>`
+5. Start `plaud-cli pull ...`, interrupt Bluetooth, then run the same pull again.
+6. Confirm the output is verified Ogg Opus and the recording is still on the device.
+7. Confirm `delete` and depair do nothing without `--yes`.
+
+`--protocol v10|v20` overrides advertisement selection when a scan cannot be repeated.
 
 Record the result without serial numbers, credentials, or recording content.
 
