@@ -2,9 +2,9 @@ use anyhow::{anyhow, Result};
 use clap::{Parser, Subcommand};
 use plaud_cli::ble::BtleTransport;
 use plaud_cli::{
-    bootstrap_keys, delete_with_protocol, depair, list_with_protocol, pair_with_protocol,
-    parse_protocol_override, probe_note, provision, pull_with_protocol, scan_all_lines, scan_lines,
-    status_with_protocol, OsKeychain, UreqClient, DEFAULT_API_BASE,
+    bootstrap_keys, delete_with_protocol, depair, list_with_protocol, normalize_user_token,
+    pair_with_protocol, parse_protocol_override, probe_note, provision, pull_with_protocol,
+    resolve_api_base, scan_all_lines, scan_lines, status_with_protocol, OsKeychain, UreqClient,
 };
 use plaud_core::credentials::SecretBytes;
 use std::io::Read;
@@ -53,8 +53,9 @@ enum Commands {
         #[arg(long)]
         token_file: Option<PathBuf>,
         /// Account API origin. Must be `https://*.plaud.ai`.
-        #[arg(long, default_value = DEFAULT_API_BASE)]
-        api_base: String,
+        /// When omitted, the JWT `region` claim selects the regional host.
+        #[arg(long)]
+        api_base: Option<String>,
     },
     Status {
         #[arg(long)]
@@ -120,12 +121,7 @@ fn read_user_token(path: Option<&Path>) -> Result<SecretBytes> {
         Some(p) => read_secret_file(p)?,
     };
     let text = String::from_utf8(bytes).map_err(|_| anyhow!("missing user token"))?;
-    let trimmed = text.trim();
-    let trimmed = trimmed.strip_prefix("Bearer ").unwrap_or(trimmed).trim();
-    if trimmed.is_empty() {
-        return Err(anyhow!("missing user token"));
-    }
-    Ok(SecretBytes::new(trimmed.as_bytes().to_vec()))
+    normalize_user_token(&text)
 }
 
 fn main() -> Result<()> {
@@ -167,6 +163,7 @@ fn main() -> Result<()> {
             api_base,
         } => {
             let token = read_user_token(token_file.as_deref())?;
+            let api_base = resolve_api_base(&token, api_base.as_deref())?;
             let mut http = UreqClient::new()?;
             println!(
                 "{}",

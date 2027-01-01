@@ -196,7 +196,7 @@ Copy `pld_ut` from the account website: DevTools → Application → Cookies. On
 pbpaste | plaud-cli bootstrap-keys --device "$PLAUD_DEV"
 ```
 
-`--api-base` defaults to `https://api.plaud.ai`. A JSON `status` of `-302` may redirect once to another `https://*.plaud.ai` host. If the account lists more than one recorder, the CLI matches the scanned BLE advertisement serial for `--device` and never prints that serial.
+When `--api-base` is omitted, the JWT `region` claim selects the regional host (`aws:eu-central-1` → `https://api-euc1.plaud.ai`, and the matching `apse1` / `use1` / `usw2` hosts). Unknown or missing regions use `https://api.plaud.ai`. A JSON `status` of `-302` may still redirect once to another `https://*.plaud.ai` host. Cookie pastes may include a leading `val=`, `pld_ut=`, or `Bearer ` prefix. If the account lists more than one recorder, the CLI matches the scanned BLE advertisement serial for `--device` and never prints that serial.
 
 `provision` remains available when `sn-sign` and the RSA private key already exist as files (or `-` for stdin). It does not accept those secrets as flag values. Delete the temporary export files after the OS keychain write succeeds.
 

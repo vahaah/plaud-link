@@ -3,10 +3,16 @@
 
 use crate::v20::provision;
 use crate::Transport;
+use aes::Aes128;
 use anyhow::{anyhow, Result};
+use base64::Engine;
+use cbc::cipher::{block_padding::Pkcs7, BlockDecryptMut, KeyIvInit};
+use cbc::Decryptor;
+use hmac::{Hmac, Mac};
 use plaud_core::advertisement::parse_advertisement;
 use plaud_core::credentials::{CredentialStore, SecretBytes};
 use serde_json::Value;
+use sha2::Sha256;
 use std::fmt;
 
 pub const DEFAULT_API_BASE: &str = "https://api.plaud.ai";
@@ -15,10 +21,20 @@ const LIST_PATH: &str = "/device-app/device/list";
 const SN_SIGN_PATH: &str = "/device-app/device/sn-sign";
 const GEN_KEY_PATH: &str = "/device-app/e2ee/gen_key";
 
+/// Public Plaud web-app transport Fernet key (base64url, 32 bytes).
+const FERNET_KEY_B64: &str = "8rRmMCskL3NaUiGr-UsmEEeI8NKH-ZfeGbpRGqSLpuI=";
+const FERNET_MIN_LEN: usize = 73;
+const FERNET_VERSION: u8 = 0x80;
+
+type HmacSha256 = Hmac<Sha256>;
+type Aes128CbcDec = Decryptor<Aes128>;
+
 #[derive(Clone)]
 pub struct HttpResponse {
     pub status: u16,
     pub body: String,
+    /// True when the response header `x-encrypt-response` is `"1"`.
+    pub encrypt_response: bool,
 }
 
 impl fmt::Debug for HttpResponse {
@@ -26,6 +42,7 @@ impl fmt::Debug for HttpResponse {
         f.debug_struct("HttpResponse")
             .field("status", &self.status)
             .field("body", &"[redacted]")
+            .field("encrypt_response", &self.encrypt_response)
             .finish()
     }
 }
@@ -83,18 +100,32 @@ impl HttpClient for UreqClient {
     }
 }
 
+fn encrypt_response_flag(resp: &ureq::Response) -> bool {
+    resp.header("x-encrypt-response") == Some("1")
+}
+
 fn read_ureq(result: std::result::Result<ureq::Response, ureq::Error>) -> Result<HttpResponse> {
     match result {
         Ok(resp) => {
             let status = resp.status();
+            let encrypt_response = encrypt_response_flag(&resp);
             let body = resp
                 .into_string()
                 .map_err(|_| anyhow!("account request failed"))?;
-            Ok(HttpResponse { status, body })
+            Ok(HttpResponse {
+                status,
+                body,
+                encrypt_response,
+            })
         }
         Err(ureq::Error::Status(status, resp)) => {
+            let encrypt_response = encrypt_response_flag(&resp);
             let body = resp.into_string().unwrap_or_default();
-            Ok(HttpResponse { status, body })
+            Ok(HttpResponse {
+                status,
+                body,
+                encrypt_response,
+            })
         }
         Err(_) => Err(anyhow!("account request failed")),
     }
@@ -135,16 +166,110 @@ fn regional_https_base(raw: &str) -> Result<String> {
     }
 }
 
+/// Trim whitespace and strip optional `val=`, `pld_ut=`, or `Bearer ` prefixes.
+pub fn normalize_user_token(raw: &str) -> Result<SecretBytes> {
+    let mut token = raw.trim();
+    loop {
+        let next = if let Some(rest) = token.strip_prefix("val=") {
+            rest
+        } else if let Some(rest) = token.strip_prefix("pld_ut=") {
+            rest
+        } else if token.len() >= 7 && token.as_bytes()[..7].eq_ignore_ascii_case(b"bearer ") {
+            &token[7..]
+        } else {
+            break;
+        };
+        token = next.trim();
+    }
+    if token.is_empty() {
+        return Err(anyhow!("missing user token"));
+    }
+    Ok(SecretBytes::new(token.as_bytes().to_vec()))
+}
+
+fn decode_b64url(input: &str) -> Result<Vec<u8>> {
+    let compact: String = input.chars().filter(|c| !c.is_whitespace()).collect();
+    base64::engine::general_purpose::URL_SAFE
+        .decode(compact.as_bytes())
+        .or_else(|_| base64::engine::general_purpose::URL_SAFE_NO_PAD.decode(compact.as_bytes()))
+        .map_err(|_| anyhow!("account response rejected"))
+}
+
+fn fernet_key() -> Result<[u8; 32]> {
+    let decoded = decode_b64url(FERNET_KEY_B64)?;
+    decoded
+        .try_into()
+        .map_err(|_| anyhow!("account response rejected"))
+}
+
+/// Decrypt a Fernet token with the public Plaud web-app transport key.
+fn fernet_decrypt(token: &str) -> Result<Vec<u8>> {
+    let raw = decode_b64url(token.trim())?;
+    if raw.len() < FERNET_MIN_LEN || raw[0] != FERNET_VERSION {
+        return Err(anyhow!("account response rejected"));
+    }
+    let key = fernet_key()?;
+    let hmac_key = &key[..16];
+    let aes_key = &key[16..];
+    let mac_start = raw.len() - 32;
+    let mut mac =
+        HmacSha256::new_from_slice(hmac_key).map_err(|_| anyhow!("account response rejected"))?;
+    mac.update(&raw[..mac_start]);
+    mac.verify_slice(&raw[mac_start..])
+        .map_err(|_| anyhow!("account response rejected"))?;
+    let iv = &raw[9..25];
+    let ciphertext = &raw[25..mac_start];
+    if ciphertext.is_empty() || ciphertext.len() % 16 != 0 {
+        return Err(anyhow!("account response rejected"));
+    }
+    Aes128CbcDec::new_from_slices(aes_key, iv)
+        .map_err(|_| anyhow!("account response rejected"))?
+        .decrypt_padded_vec_mut::<Pkcs7>(ciphertext)
+        .map_err(|_| anyhow!("account response rejected"))
+}
+
+fn jwt_region_claim(token: &str) -> Option<String> {
+    let payload = token.split('.').nth(1)?;
+    let bytes = decode_b64url(payload).ok()?;
+    let value: Value = serde_json::from_slice(&bytes).ok()?;
+    value
+        .get("region")
+        .and_then(Value::as_str)
+        .map(str::to_string)
+}
+
+/// Map a JWT `region` claim to the matching Plaud API origin.
+pub fn api_base_from_token_region(token: &str) -> &'static str {
+    match jwt_region_claim(token).as_deref() {
+        Some("aws:ap-southeast-1") => "https://api-apse1.plaud.ai",
+        Some("aws:us-east-1") => "https://api-use1.plaud.ai",
+        Some("aws:eu-central-1") => "https://api-euc1.plaud.ai",
+        Some("aws:us-west-2") => "https://api-usw2.plaud.ai",
+        _ => DEFAULT_API_BASE,
+    }
+}
+
+/// Use `--api-base` when the user set it; otherwise pick a host from the JWT `region`.
+pub fn resolve_api_base(token: &SecretBytes, api_base_override: Option<&str>) -> Result<String> {
+    if let Some(base) = api_base_override {
+        return validate_plaud_https_base(base);
+    }
+    let token_str =
+        std::str::from_utf8(token.expose()).map_err(|_| anyhow!("missing user token"))?;
+    Ok(api_base_from_token_region(token_str).to_string())
+}
+
 fn auth_headers(token: &SecretBytes) -> Result<Vec<(String, String)>> {
     let token_str =
         std::str::from_utf8(token.expose()).map_err(|_| anyhow!("missing user token"))?;
-    let token_str = token_str.trim();
-    if token_str.is_empty() {
-        return Err(anyhow!("missing user token"));
-    }
+    let normalized = normalize_user_token(token_str)?;
+    let token_str =
+        std::str::from_utf8(normalized.expose()).map_err(|_| anyhow!("missing user token"))?;
     Ok(vec![
         ("Authorization".into(), format!("Bearer {token_str}")),
         ("X-Encrypt-Response".into(), "1".into()),
+        ("app-platform".into(), "web".into()),
+        ("edit-from".into(), "web".into()),
     ])
 }
 
@@ -157,6 +282,16 @@ fn header_refs(headers: &[(String, String)]) -> Vec<(&str, &str)> {
 
 fn parse_json(body: &str) -> Result<Value> {
     serde_json::from_str(body).map_err(|_| anyhow!("account response rejected"))
+}
+
+fn parse_account_response(resp: &HttpResponse) -> Result<Value> {
+    if resp.encrypt_response {
+        let plain = fernet_decrypt(&resp.body)?;
+        let text = std::str::from_utf8(&plain).map_err(|_| anyhow!("account response rejected"))?;
+        parse_json(text)
+    } else {
+        parse_json(&resp.body)
+    }
 }
 
 fn json_status(value: &Value) -> Option<i64> {
@@ -292,7 +427,6 @@ fn advertised_serial_string(serial: &[u8; 8]) -> String {
 }
 
 fn decode_b64(input: &str) -> Result<Vec<u8>> {
-    use base64::Engine;
     let compact: String = input.chars().filter(|c| !c.is_whitespace()).collect();
     base64::engine::general_purpose::STANDARD
         .decode(compact.as_bytes())
@@ -311,7 +445,7 @@ fn fetch_device_list(
     if resp.status != 200 {
         return Err(anyhow!("account request failed"));
     }
-    let json = parse_json(&resp.body)?;
+    let json = parse_account_response(&resp)?;
     if json_status(&json) == Some(-302) {
         let regional = regional_from_redirect(&json)?;
         let url = format!("{regional}{LIST_PATH}");
@@ -319,7 +453,7 @@ fn fetch_device_list(
         if resp.status != 200 {
             return Err(anyhow!("account request failed"));
         }
-        let json = parse_json(&resp.body)?;
+        let json = parse_account_response(&resp)?;
         if json_status(&json) == Some(-302) {
             return Err(anyhow!("account host rejected"));
         }
@@ -382,7 +516,7 @@ fn fetch_sn_sign(
     if resp.status != 200 {
         return Err(anyhow!("account request failed"));
     }
-    let json = parse_json(&resp.body)?;
+    let json = parse_account_response(&resp)?;
     if let Some(status) = json_status(&json) {
         if status != 0 && status != 200 {
             return Err(anyhow!("account request failed"));
@@ -421,7 +555,7 @@ fn fetch_private_key(
     if resp.status != 200 {
         return Err(anyhow!("account request failed"));
     }
-    let json = parse_json(&resp.body)?;
+    let json = parse_account_response(&resp)?;
     if let Some(status) = json_status(&json) {
         if status != 0 && status != 200 {
             return Err(anyhow!("account request failed"));
@@ -465,8 +599,18 @@ pub fn bootstrap_keys<S: CredentialStore>(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{ScanHit, Transport};
+    use crate::{FakeDeviceV20, MemoryKeychain, ScanHit, Transport};
+    use cbc::cipher::BlockEncryptMut;
+    use cbc::Encryptor;
     use plaud_core::advertisement::{encode_advertisement, Advertisement, NORDIC_MANUFACTURER_ID};
+    use plaud_core::credentials::CredentialStore;
+    use plaud_core::ogg::pack_ogg_opus;
+    use plaud_core::protocol_v20::{
+        encrypt_container, parse_private_key_pem, v20_private_key_store_key, v20_sn_sign_store_key,
+    };
+    use rsa::pkcs8::{EncodePrivateKey, LineEnding};
+    use rsa::PrivateKey;
+    use std::collections::VecDeque;
 
     const SYNTH_SERIAL: &str = "SYNTH001";
 
@@ -598,5 +742,240 @@ mod tests {
         );
         let json = parse_json(r#"{"data_signature":"c2ln"}"#).unwrap();
         assert_eq!(signature_field(&json, SYNTH_SERIAL), Some("c2ln"));
+    }
+
+    fn encode_b64url(bytes: &[u8]) -> String {
+        base64::engine::general_purpose::URL_SAFE.encode(bytes)
+    }
+
+    fn fernet_encrypt(plaintext: &[u8], iv: [u8; 16], timestamp: u64) -> String {
+        let key = fernet_key().unwrap();
+        let hmac_key = &key[..16];
+        let aes_key = &key[16..];
+        let ciphertext = Encryptor::<Aes128>::new_from_slices(aes_key, &iv)
+            .unwrap()
+            .encrypt_padded_vec_mut::<Pkcs7>(plaintext);
+        let mut raw = Vec::with_capacity(1 + 8 + 16 + ciphertext.len() + 32);
+        raw.push(FERNET_VERSION);
+        raw.extend_from_slice(&timestamp.to_be_bytes());
+        raw.extend_from_slice(&iv);
+        raw.extend_from_slice(&ciphertext);
+        let mut mac = HmacSha256::new_from_slice(hmac_key).unwrap();
+        mac.update(&raw);
+        raw.extend_from_slice(&mac.finalize().into_bytes());
+        encode_b64url(&raw)
+    }
+
+    fn jwt_with_region(region: &str) -> String {
+        let header = encode_b64url(br#"{"alg":"none","typ":"JWT"}"#);
+        let payload = encode_b64url(format!(r#"{{"region":"{region}"}}"#).as_bytes());
+        format!("{header}.{payload}.sig")
+    }
+
+    fn synth_token_bytes(token: &str) -> SecretBytes {
+        SecretBytes::new(token.as_bytes().to_vec())
+    }
+
+    #[test]
+    fn fernet_encrypt_decrypt_round_trip_json_envelope() {
+        let envelope = r#"{"status":0,"data_devices":[{"sn":"SYNTH001"}]}"#;
+        let token = fernet_encrypt(envelope.as_bytes(), [0x11; 16], 1_700_000_000);
+        let plain = fernet_decrypt(&token).unwrap();
+        assert_eq!(plain, envelope.as_bytes());
+        let parsed = parse_account_response(&HttpResponse {
+            status: 200,
+            body: token,
+            encrypt_response: true,
+        })
+        .unwrap();
+        assert_eq!(parsed["status"], 0);
+        assert_eq!(parsed["data_devices"][0]["sn"], SYNTH_SERIAL);
+    }
+
+    #[test]
+    fn fernet_rejects_tampered_hmac_truncated_and_bad_version() {
+        let token = fernet_encrypt(br#"{"status":0}"#, [0x22; 16], 1_700_000_000);
+        let mut raw = decode_b64url(&token).unwrap();
+        let last = raw.len() - 1;
+        raw[last] ^= 0x01;
+        let tampered = encode_b64url(&raw);
+        assert_eq!(
+            fernet_decrypt(&tampered).unwrap_err().to_string(),
+            "account response rejected"
+        );
+
+        let truncated = encode_b64url(&[0x80; 40]);
+        assert_eq!(
+            fernet_decrypt(&truncated).unwrap_err().to_string(),
+            "account response rejected"
+        );
+
+        let mut bad_version = decode_b64url(&token).unwrap();
+        bad_version[0] = 0x81;
+        assert_eq!(
+            fernet_decrypt(&encode_b64url(&bad_version))
+                .unwrap_err()
+                .to_string(),
+            "account response rejected"
+        );
+    }
+
+    #[test]
+    fn jwt_region_maps_to_regional_api_hosts() {
+        assert_eq!(
+            api_base_from_token_region(&jwt_with_region("aws:ap-southeast-1")),
+            "https://api-apse1.plaud.ai"
+        );
+        assert_eq!(
+            api_base_from_token_region(&jwt_with_region("aws:us-east-1")),
+            "https://api-use1.plaud.ai"
+        );
+        assert_eq!(
+            api_base_from_token_region(&jwt_with_region("aws:eu-central-1")),
+            "https://api-euc1.plaud.ai"
+        );
+        assert_eq!(
+            api_base_from_token_region(&jwt_with_region("aws:us-west-2")),
+            "https://api-usw2.plaud.ai"
+        );
+        assert_eq!(
+            api_base_from_token_region(&jwt_with_region("aws:eu-west-1")),
+            DEFAULT_API_BASE
+        );
+        assert_eq!(api_base_from_token_region("not-a-jwt"), DEFAULT_API_BASE);
+
+        let eu = synth_token_bytes(&jwt_with_region("aws:eu-central-1"));
+        assert_eq!(
+            resolve_api_base(&eu, None).unwrap(),
+            "https://api-euc1.plaud.ai"
+        );
+        assert_eq!(
+            resolve_api_base(&eu, Some("https://api.plaud.ai")).unwrap(),
+            "https://api.plaud.ai"
+        );
+    }
+
+    #[test]
+    fn normalize_user_token_strips_cookie_and_bearer_prefixes() {
+        let jwt = jwt_with_region("aws:eu-central-1");
+        for raw in [
+            format!("  val={jwt}  "),
+            format!("pld_ut={jwt}"),
+            format!("Bearer {jwt}"),
+            format!("bearer {jwt}"),
+            format!("BEARER {jwt}"),
+            format!("val=Bearer {jwt}"),
+        ] {
+            let got = normalize_user_token(&raw).unwrap();
+            assert_eq!(got.expose(), jwt.as_bytes());
+        }
+        assert_eq!(
+            normalize_user_token("   ").unwrap_err().to_string(),
+            "missing user token"
+        );
+    }
+
+    struct EncryptingHttp {
+        responses: VecDeque<HttpResponse>,
+        saw_web_headers: bool,
+    }
+
+    impl HttpClient for EncryptingHttp {
+        fn get(&mut self, _url: &str, headers: &[(&str, &str)]) -> Result<HttpResponse> {
+            self.saw_web_headers = headers
+                .iter()
+                .any(|(k, v)| *k == "app-platform" && *v == "web")
+                && headers
+                    .iter()
+                    .any(|(k, v)| *k == "edit-from" && *v == "web")
+                && headers
+                    .iter()
+                    .any(|(k, v)| *k == "X-Encrypt-Response" && *v == "1");
+            self.responses
+                .pop_front()
+                .ok_or_else(|| anyhow!("unexpected GET"))
+        }
+
+        fn post_json(
+            &mut self,
+            _url: &str,
+            headers: &[(&str, &str)],
+            _body: &str,
+        ) -> Result<HttpResponse> {
+            self.saw_web_headers = self.saw_web_headers
+                && headers
+                    .iter()
+                    .any(|(k, v)| *k == "app-platform" && *v == "web")
+                && headers
+                    .iter()
+                    .any(|(k, v)| *k == "edit-from" && *v == "web");
+            self.responses
+                .pop_front()
+                .ok_or_else(|| anyhow!("unexpected POST"))
+        }
+    }
+
+    fn encrypted_ok(json: &str) -> HttpResponse {
+        HttpResponse {
+            status: 200,
+            body: fernet_encrypt(json.as_bytes(), [0x33; 16], 1_700_000_000),
+            encrypt_response: true,
+        }
+    }
+
+    #[test]
+    fn bootstrap_keys_decrypts_fernet_encrypted_account_responses() {
+        let private = PrivateKey::new(&mut getrandom::SysRng, 2048).unwrap();
+        let pem = private.to_pkcs8_pem(LineEnding::LF).unwrap().to_string();
+        let sn_sign = vec![0xFFu8; 256];
+        let public = private.to_public_key();
+        let ogg = pack_ogg_opus(&[0xB8; 80]).unwrap();
+        let container = encrypt_container(&public, &[3u8; 32], &[4u8; 12], &ogg).unwrap();
+        let b64 = |bytes: &[u8]| base64::engine::general_purpose::STANDARD.encode(bytes);
+
+        let mut http = EncryptingHttp {
+            responses: vec![
+                encrypted_ok(&format!(
+                    r#"{{"status":0,"data_devices":[{{"sn":"{SYNTH_SERIAL}"}}]}}"#
+                )),
+                encrypted_ok(&format!(
+                    r#"{{"status":0,"data":{{"signature":{{"{SYNTH_SERIAL}":"{}"}}}}}}"#,
+                    b64(&sn_sign)
+                )),
+                encrypted_ok(&format!(
+                    r#"{{"status":0,"data":{{"private_key_base64":"{}"}}}}"#,
+                    b64(pem.as_bytes())
+                )),
+            ]
+            .into(),
+            saw_web_headers: false,
+        };
+        let mut store = MemoryKeychain::new();
+        let mut device = FakeDeviceV20::new(container, 7, private);
+        let token = synth_token_bytes("synth-user-token-value");
+        let out = bootstrap_keys(
+            &mut device,
+            &mut store,
+            &mut http,
+            "fake-nb100",
+            &token,
+            "https://api-euc1.plaud.ai",
+        )
+        .unwrap();
+        assert_eq!(out, "provisioned");
+        assert!(http.saw_web_headers);
+        let stored_sn = store
+            .get(&v20_sn_sign_store_key("fake-nb100"))
+            .unwrap()
+            .unwrap();
+        let stored_pem = store
+            .get(&v20_private_key_store_key("fake-nb100"))
+            .unwrap()
+            .unwrap();
+        parse_private_key_pem(std::str::from_utf8(stored_pem.expose()).unwrap()).unwrap();
+        let parsed = plaud_core::protocol_v20::parse_sn_sign(stored_sn.expose()).unwrap();
+        assert_eq!(parsed.expose(), sn_sign.as_slice());
+        assert!(!out.contains("synth-user-token-value"));
+        assert!(!out.contains(SYNTH_SERIAL));
     }
 }
