@@ -31,8 +31,27 @@ pub fn encode_stop() -> Vec<u8> {
 }
 
 #[wasm_bindgen]
-pub fn encode_delete(session_id: u32) -> Vec<u8> {
-    Command::Delete { session_id }.encode()
+pub fn encode_delete(
+    session_id: u32,
+    confirmed: bool,
+    verified_ogg: &[u8],
+) -> Result<Vec<u8>, JsValue> {
+    guarded_delete_frame(session_id, confirmed, verified_ogg).map_err(js_err)
+}
+
+fn guarded_delete_frame(
+    session_id: u32,
+    confirmed: bool,
+    verified_ogg: &[u8],
+) -> plaud_core::Result<Vec<u8>> {
+    if !confirmed {
+        return Err(plaud_core::Error::DeleteRefused);
+    }
+    let info = verify_ogg_opus(verified_ogg)?;
+    if info.frames == 0 {
+        return Err(plaud_core::Error::DeleteRefused);
+    }
+    Ok(Command::Delete { session_id }.encode())
 }
 
 #[wasm_bindgen]
@@ -116,6 +135,38 @@ impl WasmSession {
         self.inner.depair(confirmed, false).map_err(js_err)?;
         Ok(self.inner.take_writes().pop())
     }
+
+    pub fn set_recording(&mut self, active: bool) {
+        self.inner.recording_active = active;
+    }
+
+    pub fn delete(
+        &mut self,
+        session_id: u32,
+        confirmed: bool,
+        verified_ogg: &[u8],
+    ) -> Result<Option<Vec<u8>>, JsValue> {
+        self.delete_checked(session_id, confirmed, verified_ogg)
+            .map_err(js_err)
+    }
+
+    fn delete_checked(
+        &mut self,
+        session_id: u32,
+        confirmed: bool,
+        verified_ogg: &[u8],
+    ) -> plaud_core::Result<Option<Vec<u8>>> {
+        if !confirmed {
+            return Ok(None);
+        }
+        let info = verify_ogg_opus(verified_ogg)?;
+        if info.frames == 0 {
+            return Err(plaud_core::Error::DeleteRefused);
+        }
+        self.inner
+            .delete(session_id, true, Some(verified_ogg), true, true)?;
+        Ok(self.inner.take_writes().pop())
+    }
 }
 
 impl Default for WasmSession {
@@ -140,5 +191,23 @@ mod tests {
         assert_eq!(js_granule(granule), 4_294_968_000.0);
         let ogg = pack_ogg_opus(&[0x11; 160]).unwrap();
         assert_eq!(verify_ogg(&ogg).unwrap(), 1920.0);
+    }
+
+    #[test]
+    fn encode_delete_requires_confirmation_and_verified_backup() {
+        let ogg = pack_ogg_opus(&[0x11; 80]).unwrap();
+        assert!(super::guarded_delete_frame(7, false, &ogg).is_err());
+        assert!(super::guarded_delete_frame(7, true, &[]).is_err());
+        let cmd = super::guarded_delete_frame(7, true, &ogg).unwrap();
+        assert_eq!(u16::from_le_bytes([cmd[1], cmd[2]]), 30);
+
+        let mut session = super::WasmSession::new();
+        session.connect().unwrap();
+        session.handshake_ok().unwrap();
+        session.set_recording(true);
+        assert!(session.delete_checked(7, true, &ogg).is_err());
+        session.set_recording(false);
+        let emitted = session.delete_checked(7, true, &ogg).unwrap().unwrap();
+        assert_eq!(u16::from_le_bytes([emitted[1], emitted[2]]), 30);
     }
 }

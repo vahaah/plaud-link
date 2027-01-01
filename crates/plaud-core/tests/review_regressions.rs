@@ -230,3 +230,21 @@ fn verify_rejects_reordered_audio_pages() {
         "reordered audio pages must not certify a corrupted timeline"
     );
 }
+
+#[test]
+fn verify_rejects_opus_tags_length_overflow() {
+    let mut ogg = pack_ogg_opus(&[0x11; 80]).unwrap();
+    let pages = page_ranges(&ogg);
+    let tags = pages[1];
+    let nsegs = ogg[tags.0 + 26] as usize;
+    let body = tags.0 + 27 + nsegs;
+    ogg[body + 8..body + 12].copy_from_slice(&u32::MAX.to_le_bytes());
+    ogg[tags.0 + 22..tags.0 + 26].copy_from_slice(&0u32.to_le_bytes());
+    let crc = ogg_crc(&ogg[tags.0..tags.1]);
+    ogg[tags.0 + 22..tags.0 + 26].copy_from_slice(&crc.to_le_bytes());
+    assert!(
+        verify_ogg_opus(&ogg).is_err(),
+        "OpusTags vendor length past the packet must be rejected"
+    );
+    assert!(plaud_core::ogg::checked_packet_end(12, usize::MAX, 32).is_err());
+}

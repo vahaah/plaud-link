@@ -268,23 +268,22 @@ fn validate_opus_tags(packet: &[u8]) -> Result<()> {
         return Err(Error::OggVerify);
     }
     let vendor_len = u32::from_le_bytes(packet[8..12].try_into().unwrap()) as usize;
-    let mut off = 12usize;
-    if packet.len() < off + vendor_len + 4 {
-        return Err(Error::OggVerify);
-    }
-    off += vendor_len;
-    let comments = u32::from_le_bytes(packet[off..off + 4].try_into().unwrap()) as usize;
-    off += 4;
+    let mut off = checked_packet_end(12, vendor_len, packet.len())?;
+    off = checked_packet_end(off, 4, packet.len())?;
+    let comments = u32::from_le_bytes(packet[off - 4..off].try_into().unwrap()) as usize;
     for _ in 0..comments {
-        if packet.len() < off + 4 {
-            return Err(Error::OggVerify);
-        }
-        let len = u32::from_le_bytes(packet[off..off + 4].try_into().unwrap()) as usize;
-        off += 4;
-        if packet.len() < off + len {
-            return Err(Error::OggVerify);
-        }
-        off += len;
+        let len_at = checked_packet_end(off, 4, packet.len())?;
+        let len = u32::from_le_bytes(packet[off..len_at].try_into().unwrap()) as usize;
+        off = checked_packet_end(len_at, len, packet.len())?;
     }
     Ok(())
+}
+
+/// Advance a packet cursor without wrapping on 32-bit `usize`.
+pub fn checked_packet_end(off: usize, add: usize, packet_len: usize) -> Result<usize> {
+    let end = off.checked_add(add).ok_or(Error::OggVerify)?;
+    if packet_len < end {
+        return Err(Error::OggVerify);
+    }
+    Ok(end)
 }
