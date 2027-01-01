@@ -1,13 +1,14 @@
 use anyhow::{anyhow, Result};
-use clap::{Parser, Subcommand};
+use clap::{CommandFactory, Parser, Subcommand};
 use plaud_cli::ble::BtleTransport;
+use plaud_cli::tui::{self, DEFAULT_OUT_DIR};
 use plaud_cli::{
     bootstrap_keys, delete_with_protocol, depair, list_with_protocol, normalize_user_token,
     pair_with_protocol, parse_protocol_override, probe_note, provision, pull_with_protocol,
     resolve_api_base, scan_all_lines, scan_lines, status_with_protocol, OsKeychain, UreqClient,
 };
 use plaud_core::credentials::SecretBytes;
-use std::io::Read;
+use std::io::{IsTerminal, Read};
 use std::path::{Path, PathBuf};
 
 #[derive(Parser)]
@@ -20,7 +21,7 @@ struct Cli {
     #[arg(long, global = true)]
     debug: bool,
     #[command(subcommand)]
-    command: Commands,
+    command: Option<Commands>,
 }
 
 #[derive(Subcommand)]
@@ -102,6 +103,15 @@ enum Commands {
         #[arg(long)]
         yes: bool,
     },
+    /// Interactive terminal UI. Keeps one BLE session open while active.
+    Tui {
+        /// Connect directly to this device id from `scan`. Omit to pick from a scan.
+        #[arg(long)]
+        device: Option<String>,
+        /// Directory for pulled `<session>.ogg` files. Created on demand when pulling.
+        #[arg(long, default_value = DEFAULT_OUT_DIR)]
+        out: PathBuf,
+    },
 }
 
 fn read_secret_file(path: &Path) -> Result<Vec<u8>> {
@@ -127,11 +137,32 @@ fn read_user_token(path: Option<&Path>) -> Result<SecretBytes> {
     normalize_user_token(&text)
 }
 
+fn interactive_tty() -> bool {
+    std::io::stdin().is_terminal() && std::io::stdout().is_terminal()
+}
+
 fn main() -> Result<()> {
     let cli = Cli::parse();
-    let mut transport = BtleTransport::with_debug(cli.debug)?;
-    let mut store = OsKeychain;
     match cli.command {
+        None => {
+            if interactive_tty() {
+                tui::run(None, PathBuf::from(DEFAULT_OUT_DIR), cli.debug)
+            } else {
+                let mut cmd = Cli::command();
+                cmd.print_help()?;
+                println!();
+                std::process::exit(2);
+            }
+        }
+        Some(Commands::Tui { device, out }) => tui::run(device, out, cli.debug),
+        Some(command) => run_script_command(cli.debug, command),
+    }
+}
+
+fn run_script_command(debug: bool, command: Commands) -> Result<()> {
+    let mut transport = BtleTransport::with_debug(debug)?;
+    let mut store = OsKeychain;
+    match command {
         Commands::Scan { all } => {
             let lines = if all {
                 scan_all_lines(&mut transport)?
@@ -241,6 +272,7 @@ fn main() -> Result<()> {
         Commands::Depair { device, yes } => {
             println!("{}", depair(&mut transport, &store, &device, yes)?);
         }
+        Commands::Tui { .. } => unreachable!("tui is handled before the BLE script path"),
     }
     Ok(())
 }

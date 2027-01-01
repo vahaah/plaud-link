@@ -19,6 +19,8 @@ btleplug = "0.11"
 uuid = { version = "1", features = ["v4"] }
 anyhow = "1"
 futures = "0.3"
+ratatui = "0.29"
+crossterm = "0.28"
 sha2 = "0.10"
 rsa = { version = "0.10", features = ["pkcs1v15"] }
 ureq = { version = "2.12", default-features = false, features = ["tls", "json"] }

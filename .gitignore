@@ -6,6 +6,7 @@
 /packages/plaud-wasm/pkg-node/
 *.opus
 *.ogg
+/recordings/
 *.part
 *.wav
 .env
