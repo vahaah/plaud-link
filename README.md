@@ -34,7 +34,7 @@
 
 This project is independent and is **not affiliated with, endorsed by, or supported by Plaud**.
 
-> **Status:** CI on `main` builds the workspace on Linux and macOS, runs the sans-I/O core tests (including invariants I1.1–I1.5), exercises `plaud-cli` against a fake transport, and loads `packages/plaud-wasm` in Bun and Node. A live NB-100 passive probe ([#2](https://github.com/vahaah/plaud-link/issues/2)) recorded `model=NB-100`, `portVersion=20`, `ProtocolV20` from manufacturer id `0x0059`. Interrupted pull and resume on a physical recorder ([#5](https://github.com/vahaah/plaud-link/issues/5)) and Expo Hermes WebAssembly load ([#6](https://github.com/vahaah/plaud-link/issues/6)) await maintainer hardware sign-off. `plaud-cli` currently speaks the ProtocolV10 command set. ProtocolV20 session unwrap and `PLAUD.AI` container decrypt live in `plaud-core` and are covered by synthetic tests.
+> **Status:** CI on `main` builds the workspace on Linux and macOS, runs the sans-I/O core tests (including invariants I1.1–I1.5), exercises `plaud-cli` against a fake transport, and loads `packages/plaud-wasm` in Bun and Node. A live NB-100 passive probe ([#2](https://github.com/vahaah/plaud-link/issues/2)) recorded `model=NB-100`, `portVersion=20`, `ProtocolV20` from manufacturer id `0x0059`. Interrupted pull and resume on a physical recorder ([#5](https://github.com/vahaah/plaud-link/issues/5)) and Expo Hermes WebAssembly load ([#6](https://github.com/vahaah/plaud-link/issues/6)) await maintainer hardware sign-off. `plaud-cli` auto-selects ProtocolV10 or ProtocolV20 from advertisement `portVersion`. ProtocolV20 needs `provision` to store `sn-sign` and an RSA private key in the OS keychain.
 
 ## About plaud-link
 
@@ -46,9 +46,9 @@ A completed pull writes verified Ogg Opus and a receipt. The recording stays on 
 
 ## Features
 
-- **Sans-I/O protocol core**: Advertisement parser, ProtocolV10 state machine (`Disconnected` → `Connected` → `Handshaked` → `Transferring`), command codec, and synthetic ProtocolV20 RSA + ChaCha20-Poly1305 helpers, with no BLE or OS I/O in `plaud-core`.
+- **Sans-I/O protocol core**: Advertisement parser, ProtocolV10 state machine (`Disconnected` → `Connected` → `Handshaked` → `Transferring`), ProtocolV20 state machine (`Disconnected` → `PreHandshaking` → `Handshaking` → `Ready`), command codec, and RSA + ChaCha20-Poly1305 helpers, with no BLE or OS I/O in `plaud-core`.
 - **Protocol selection from `portVersion`**: `1..19` selects ProtocolV10, `20..29` selects ProtocolV20, and any other value is unreadable. `plaud-cli probe` prints the branch without pairing.
-- **CLI over BLE**: `scan`, `probe`, `pair`, `status`, `list`, `pull`, `delete`, and `depair`. Scan matches manufacturer id `0x0059` or `0x005D`, GATT service `0x1910`, or a local name that starts with `PLAUD`. `scan --all` prints a redacted line for every peripheral. Serial numbers stay out of scan output.
+- **CLI over BLE**: `scan`, `probe`, `pair`, `provision`, `status`, `list`, `pull`, `delete`, and `depair`. Scan matches manufacturer id `0x0059` or `0x005D`, GATT service `0x1910`, or a local name that starts with `PLAUD`. `scan --all` prints a redacted line for every peripheral. Serial numbers stay out of scan output. `status`, `list`, `pull`, and `delete` pick ProtocolV10 or ProtocolV20 from `portVersion`, or from `--protocol v10|v20`.
 - **Resumable pull**: An interrupted download keeps `<out>.part` and `<out>.part.meta`. The same `pull` command resumes from the stored byte count and writes byte-identical Ogg Opus.
 - **Receipt-bound delete**: `delete --yes --ogg <file>` requires `<file>.receipt`, a matching SHA-256 digest, a listed recording length, a non-empty verified Ogg backup, and a device that is not recording.
 - **RFC 7845 Ogg Opus**: Each 20 ms, 80-byte frame advances the 48 kHz granule clock by 960. After `N` frames the final granule is `960 * N`, including `N = 0` and `N = 1`.
@@ -139,6 +139,7 @@ Commands:
   scan
   probe
   pair
+  provision
   status
   list
   pull
@@ -182,11 +183,19 @@ A recorder that is connected to iPhone usually stops advertising to the Mac.
 2. Wake the recorder so it advertises again.
 3. On macOS, grant Bluetooth to the terminal in **System Settings → Privacy & Security → Bluetooth**. Unsigned shell binaries that use CoreBluetooth are terminated; use a signed `.app` bundle, or Linux with BlueZ.
 4. Run `plaud-cli probe` and `plaud-cli scan --all` before pairing. `scan --all` shows whether macOS returned zero peripherals or a candidate with service `0x1910`, a `PLAUD` name, or another manufacturer id.
-5. `portVersion = 10` uses ProtocolV10. If `pair` is rejected, export recordings in the Plaud app, unbind the recorder there, then retry. `portVersion >= 20` selects ProtocolV20.
+5. `portVersion = 10` uses ProtocolV10. If `pair` is rejected, export recordings from the existing bind, unbind there, then retry. `portVersion >= 20` selects ProtocolV20.
 
-#### Pair, status, list
+#### Provision, pair, status, list
 
-`pair --device <id>` connects, sends handshake CMD 1 with a new 32-byte token, and stores the token in the OS keychain under that device id. A failed handshake leaves any existing stored token in place. Success prints `paired`.
+ProtocolV20 devices need owner credentials before a session can start. `provision` reads `sn-sign` and the RSA private key from files (or `-` for stdin). It does not accept those secrets as flag values, because argv leaks into shell history and `ps`. Success prints `provisioned` and writes nothing else. Delete the temporary export files after the OS keychain write succeeds.
+
+```bash
+plaud-cli provision --device <device-id> --sn-sign-file sn-sign.hex --private-key-file owner.pem
+```
+
+`--private-key-file` accepts PKCS#1 (`BEGIN RSA PRIVATE KEY`) or PKCS#8 (`BEGIN PRIVATE KEY`) PEM. `--sn-sign-file` accepts raw bytes, hex, or base64.
+
+`pair --device <id>` connects, sends handshake CMD 1 with a new 32-byte token, and stores the token in the OS keychain under that device id. On ProtocolV20 the CLI first runs `PRE_HANDSHAKE` (`65040`) and the encrypted session unwrap. A failed handshake leaves any existing stored token in place. Success prints `paired`.
 
 ```bash
 plaud-cli pair --device <device-id>
@@ -194,7 +203,7 @@ plaud-cli status --device <device-id>
 plaud-cli list --device <device-id>
 ```
 
-`status` prints `state=<n> recording=<true|false>`. `list` prints one line per recording: `session=<id> size=<bytes>`. Later commands reuse the stored token. If the device is not paired, they fail with `not paired`.
+`status` prints `state=<n> recording=<true|false>`. `list` prints one line per recording: `session=<id> size=<bytes>`. Later commands reuse the stored token and, on ProtocolV20, the provisioned `sn-sign` and private key. If a ProtocolV10 device is not paired, they fail with `not paired`. If a ProtocolV20 device is missing provisioned credentials, they fail with `not provisioned`. Optional `--protocol v10|v20` overrides advertisement selection.
 
 #### Pull, resume, receipts
 
@@ -204,7 +213,7 @@ plaud-cli pull --device <device-id> --session <session> --size <size> --out rec.
 
 `pull` lists recordings first and refuses a `--size` that does not match the listed length. Bytes append to `rec.ogg.part`. Metadata in `rec.ogg.part.meta` binds the partial to the device id, session, and size. A partial from another device or session is refused.
 
-If Bluetooth drops, run the same command again. Resume starts at the current `.part` length (`lastPosition` on CMD 28). On success the CLI packs verified Ogg Opus to `rec.ogg`, writes `rec.ogg.receipt`, removes the `.part` files, sends CMD 29 (stop transfer), and prints `wrote rec.ogg`. Pull never sends CMD 30.
+If Bluetooth drops, run the same command again. Resume starts at the current `.part` length (`lastPosition` on CMD 28). On ProtocolV10 success the CLI packs verified Ogg Opus to `rec.ogg`. On ProtocolV20 the `.part` holds the `PLAUD.AI` container; after the listed size arrives the CLI decrypts it with the keychain RSA private key, verifies Ogg Opus CRCs and structure, then writes `rec.ogg`. Both paths write `rec.ogg.receipt`, remove the `.part` files, send CMD 29 (stop transfer), and print `wrote rec.ogg`. Pull never sends CMD 30. The recording stays on the device.
 
 Receipt format:
 
@@ -233,7 +242,7 @@ Delete also needs the verified backup and its receipt:
 plaud-cli delete --device <device-id> --session <session> --yes --ogg rec.ogg
 ```
 
-The CLI reads `rec.ogg` and `rec.ogg.receipt`. It refuses delete when confirmation is missing, the backup is missing or empty, Ogg verification fails, the receipt device/session/digest does not match, the listed recording length does not match `raw_len`, or `status` reports that the device is recording. Success prints `deleted`.
+The CLI reads `rec.ogg` and `rec.ogg.receipt`. It refuses delete when confirmation is missing, the backup is missing or empty, Ogg verification fails, the receipt device/session/digest does not match, the listed recording length does not match `raw_len`, or `status` reports that the device is recording. The same guards apply to ProtocolV10 and ProtocolV20. Success prints `deleted`.
 
 ```bash
 plaud-cli depair --device <device-id> --yes
@@ -403,7 +412,7 @@ The steps are in [`docs/hardware.md`](./docs/hardware.md):
 |---|---|
 | [`AGENTS.md`](./AGENTS.md) | Non-negotiables, workspace gates, hardware sign-off notes |
 | [`CONTEXT.md`](./CONTEXT.md) | Glossary: NB-100, `portVersion`, ProtocolV10/V20, bind token, CMD 28/29/30, granule clock, `SAVE_RAW_FILE` |
-| [`docs/protocol.md`](./docs/protocol.md) | Advertisement layout, GATT UUIDs, frame format, command ids, synthetic ProtocolV20 |
+| [`docs/protocol.md`](./docs/protocol.md) | Advertisement layout, GATT UUIDs, frame format, command ids, ProtocolV20 pre-handshake and containers |
 | [`docs/hardware.md`](./docs/hardware.md) | Maintainer hardware checks for issues #2, #5, and #6 |
 | [`docs/adr/0001-invariants.md`](./docs/adr/0001-invariants.md) | Transfer invariants I1.1–I1.5 |
 

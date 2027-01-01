@@ -20,6 +20,7 @@ uuid = { version = "1", features = ["v4"] }
 anyhow = "1"
 futures = "0.3"
 sha2 = "0.10"
+rsa = { version = "0.10", features = ["pkcs1v15"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 keyring = { version = "3", features = ["apple-native"] }
@@ -36,3 +37,5 @@ keyring = { version = "3", features = ["linux-native-sync-persistent"] }
 [dev-dependencies]
 sha2 = "0.10"
 tempfile = "3"
+getrandom = "0.4"
+rsa = { version = "0.10", features = ["pkcs1v15"] }

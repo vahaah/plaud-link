@@ -24,4 +24,8 @@ pub use error::{Error, Result};
 pub use ogg::{pack_ogg_opus, verify_ogg_opus};
 pub use protocol::{select_protocol, ProtocolKind};
 pub use protocol_v10::{ProtocolV10, State};
-pub use protocol_v20::{decrypt_container, handshake_v20, unwrap_session};
+pub use protocol_v20::{
+    decrypt_container, handshake_v20, parse_private_key_pem, parse_sn_sign, unwrap_session,
+    unwrap_session_secret, v20_private_key_store_key, v20_sn_sign_store_key, ProtocolV20,
+    V20Notify, V20State,
+};
