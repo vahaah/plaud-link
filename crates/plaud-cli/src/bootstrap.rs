@@ -179,21 +179,57 @@ fn regional_from_redirect(value: &Value) -> Result<String> {
     regional_https_base(raw)
 }
 
+fn array_entries<'a>(value: &'a Value, key: &str) -> Option<Vec<&'a Value>> {
+    value
+        .get(key)
+        .and_then(Value::as_array)
+        .map(|arr| arr.iter().collect())
+}
+
 fn device_entries(value: &Value) -> Vec<&Value> {
-    let data = value.get("data").unwrap_or(value);
+    // Real account lists use `data_devices` at the top level or under `data`.
+    if let Some(entries) = array_entries(value, "data_devices") {
+        return entries;
+    }
+    if let Some(data) = value.get("data") {
+        if let Some(entries) = array_entries(data, "data_devices") {
+            return entries;
+        }
+    }
+
+    let nested = value.get("data");
+    let data = nested.unwrap_or(value);
     if let Some(arr) = data.as_array() {
         return arr.iter().collect();
     }
-    for key in ["list", "devices", "data_list", "device_list"] {
-        if let Some(arr) = data.get(key).and_then(Value::as_array) {
+    const KEYS: [&str; 4] = ["list", "devices", "data_list", "device_list"];
+    for key in KEYS {
+        if let Some(entries) = array_entries(data, key) {
+            return entries;
+        }
+    }
+    if nested.is_some() {
+        if let Some(arr) = value.as_array() {
             return arr.iter().collect();
+        }
+        for key in KEYS {
+            if let Some(entries) = array_entries(value, key) {
+                return entries;
+            }
         }
     }
     Vec::new()
 }
 
 fn entry_serial(entry: &Value) -> Option<String> {
-    for key in ["sn", "serial", "serial_number", "serialNumber"] {
+    for key in [
+        "sn",
+        "serial",
+        "serial_number",
+        "serialNumber",
+        "device_sn",
+        "deviceSn",
+    ] {
         if let Some(s) = entry.get(key).and_then(Value::as_str) {
             let t = s.trim();
             if !t.is_empty() {
@@ -230,6 +266,29 @@ fn scanned_serial(transport: &mut impl Transport, device_id: &str) -> Result<[u8
         }
     }
     Err(anyhow!("could not match device"))
+}
+
+fn advertised_serial_string(serial: &[u8; 8]) -> String {
+    let trimmed = {
+        let start = serial.iter().position(|&b| b != 0).unwrap_or(serial.len());
+        let end = serial
+            .iter()
+            .rposition(|&b| b != 0)
+            .map(|i| i + 1)
+            .unwrap_or(0);
+        if start < end {
+            &serial[start..end]
+        } else {
+            serial.as_slice()
+        }
+    };
+    if let Ok(text) = std::str::from_utf8(trimmed) {
+        let printable = text.trim();
+        if !printable.is_empty() && printable.chars().all(|c| !c.is_control()) {
+            return printable.to_string();
+        }
+    }
+    serial.iter().map(|b| format!("{b:02X}")).collect()
 }
 
 fn decode_b64(input: &str) -> Result<Vec<u8>> {
@@ -275,14 +334,10 @@ fn collect_serials(json: &Value) -> Result<Vec<String>> {
             return Err(anyhow!("account request failed"));
         }
     }
-    let serials: Vec<String> = device_entries(json)
+    Ok(device_entries(json)
         .into_iter()
         .filter_map(entry_serial)
-        .collect();
-    if serials.is_empty() {
-        return Err(anyhow!("no devices on this account"));
-    }
-    Ok(serials)
+        .collect())
 }
 
 fn select_serial(
@@ -290,6 +345,19 @@ fn select_serial(
     transport: &mut impl Transport,
     device_id: &str,
 ) -> Result<String> {
+    if serials.is_empty() {
+        return match scanned_serial(transport, device_id) {
+            Ok(advertised) => {
+                let serial = advertised_serial_string(&advertised);
+                if serial.is_empty() {
+                    Err(anyhow!("no devices on this account"))
+                } else {
+                    Ok(serial)
+                }
+            }
+            Err(_) => Err(anyhow!("no devices on this account")),
+        };
+    }
     if serials.len() == 1 {
         return Ok(serials[0].clone());
     }
@@ -320,16 +388,26 @@ fn fetch_sn_sign(
             return Err(anyhow!("account request failed"));
         }
     }
-    let sig = json
-        .pointer("/data/signature")
-        .and_then(|v| v.get(serial))
-        .and_then(Value::as_str)
-        .ok_or_else(|| anyhow!("account response rejected"))?;
+    let sig = signature_field(&json, serial).ok_or_else(|| anyhow!("account response rejected"))?;
     let bytes = decode_b64(sig)?;
     if bytes.len() != 256 {
         return Err(anyhow!("account response rejected"));
     }
     Ok(bytes)
+}
+
+fn signature_field<'a>(json: &'a Value, serial: &str) -> Option<&'a str> {
+    for pointer in ["/data/signature", "/signature", "/data_signature"] {
+        if let Some(value) = json.pointer(pointer) {
+            if let Some(sig) = value.get(serial).and_then(Value::as_str) {
+                return Some(sig);
+            }
+            if let Some(sig) = value.as_str() {
+                return Some(sig);
+            }
+        }
+    }
+    None
 }
 
 fn fetch_private_key(
@@ -351,6 +429,7 @@ fn fetch_private_key(
     }
     let field = json
         .pointer("/data/private_key_base64")
+        .or_else(|| json.pointer("/private_key_base64"))
         .and_then(Value::as_str)
         .ok_or_else(|| anyhow!("account response rejected"))?;
     if field.contains("BEGIN") {
@@ -381,4 +460,143 @@ pub fn bootstrap_keys<S: CredentialStore>(
     let pem = fetch_private_key(http, &api_base, &headers)?;
     provision(store, device_id, &sn_sign, &pem)?;
     Ok("provisioned".into())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{ScanHit, Transport};
+    use plaud_core::advertisement::{encode_advertisement, Advertisement, NORDIC_MANUFACTURER_ID};
+
+    const SYNTH_SERIAL: &str = "SYNTH001";
+
+    struct ScanTransport {
+        id: String,
+        serial: Option<[u8; 8]>,
+    }
+
+    impl ScanTransport {
+        fn with_serial(id: &str, serial: [u8; 8]) -> Self {
+            Self {
+                id: id.to_string(),
+                serial: Some(serial),
+            }
+        }
+
+        fn missing(id: &str) -> Self {
+            Self {
+                id: id.to_string(),
+                serial: None,
+            }
+        }
+    }
+
+    impl Transport for ScanTransport {
+        fn scan(&mut self) -> Result<Vec<ScanHit>> {
+            let Some(serial) = self.serial else {
+                return Ok(Vec::new());
+            };
+            Ok(vec![ScanHit {
+                id: self.id.clone(),
+                local_name: None,
+                services: Vec::new(),
+                manufacturer_entries: vec![(
+                    NORDIC_MANUFACTURER_ID,
+                    encode_advertisement(&Advertisement {
+                        model: 888,
+                        serial,
+                        port_version: 20,
+                        bound: true,
+                    }),
+                )],
+            }])
+        }
+
+        fn connect(&mut self, _id: &str) -> Result<()> {
+            Ok(())
+        }
+
+        fn write(&mut self, _bytes: &[u8]) -> Result<()> {
+            Ok(())
+        }
+
+        fn notify(&mut self) -> Result<Vec<u8>> {
+            Err(anyhow!("unused"))
+        }
+
+        fn disconnect(&mut self) -> Result<()> {
+            Ok(())
+        }
+    }
+
+    fn serials_from(json: &str) -> Vec<String> {
+        collect_serials(&parse_json(json).unwrap()).unwrap()
+    }
+
+    #[test]
+    fn device_entries_reads_top_level_data_devices() {
+        let json = format!(r#"{{"status": 0, "data_devices": [{{"sn": "{SYNTH_SERIAL}"}}]}}"#);
+        assert_eq!(serials_from(&json), vec![SYNTH_SERIAL.to_string()]);
+    }
+
+    #[test]
+    fn device_entries_reads_nested_data_devices() {
+        let json =
+            format!(r#"{{"status": 0, "data": {{"data_devices": [{{"sn": "{SYNTH_SERIAL}"}}]}}}}"#);
+        assert_eq!(serials_from(&json), vec![SYNTH_SERIAL.to_string()]);
+    }
+
+    #[test]
+    fn empty_data_devices_falls_back_to_ble_advertised_serial() {
+        let json = parse_json(r#"{"status": 0, "data_devices": []}"#).unwrap();
+        let serials = collect_serials(&json).unwrap();
+        assert!(serials.is_empty());
+        let mut transport = ScanTransport::with_serial("dev-1", *b"SYNTH001");
+        let serial = select_serial(&serials, &mut transport, "dev-1").unwrap();
+        assert_eq!(serial, SYNTH_SERIAL);
+    }
+
+    #[test]
+    fn empty_account_list_and_missing_ble_serial_errors() {
+        let mut transport = ScanTransport::missing("dev-1");
+        let err = select_serial(&[], &mut transport, "dev-1")
+            .unwrap_err()
+            .to_string();
+        assert_eq!(err, "no devices on this account");
+        assert!(!err.contains(SYNTH_SERIAL));
+    }
+
+    #[test]
+    fn advertised_serial_uses_ascii_or_uppercase_hex() {
+        assert_eq!(advertised_serial_string(b"SYNTH001"), "SYNTH001");
+        assert_eq!(
+            advertised_serial_string(&[0x00, 0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0xFF]),
+            "00112233445566FF"
+        );
+    }
+
+    #[test]
+    fn entry_serial_accepts_device_sn_aliases() {
+        let entry = parse_json(r#"{"deviceSn":"SYNTH001"}"#).unwrap();
+        assert_eq!(entry_serial(&entry).as_deref(), Some(SYNTH_SERIAL));
+        let entry = parse_json(r#"{"device_sn":"SYNTH001"}"#).unwrap();
+        assert_eq!(entry_serial(&entry).as_deref(), Some(SYNTH_SERIAL));
+    }
+
+    #[test]
+    fn signature_and_private_key_accept_top_level_fields() {
+        let json = parse_json(&format!(
+            r#"{{"signature":{{"{SYNTH_SERIAL}":"c2ln"}},"private_key_base64":"a2V5"}}"#
+        ))
+        .unwrap();
+        assert_eq!(signature_field(&json, SYNTH_SERIAL), Some("c2ln"));
+        assert_eq!(
+            json.pointer("/data/private_key_base64")
+                .or_else(|| json.pointer("/private_key_base64"))
+                .and_then(Value::as_str),
+            Some("a2V5")
+        );
+        let json = parse_json(r#"{"data_signature":"c2ln"}"#).unwrap();
+        assert_eq!(signature_field(&json, SYNTH_SERIAL), Some("c2ln"));
+    }
 }
