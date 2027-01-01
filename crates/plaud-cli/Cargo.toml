@@ -21,6 +21,9 @@ anyhow = "1"
 futures = "0.3"
 sha2 = "0.10"
 rsa = { version = "0.10", features = ["pkcs1v15"] }
+ureq = { version = "2.12", default-features = false, features = ["tls", "json"] }
+serde_json = "1"
+base64 = "0.22"
 
 [target.'cfg(target_os = "macos")'.dependencies]
 keyring = { version = "3", features = ["apple-native"] }
@@ -39,3 +42,5 @@ sha2 = "0.10"
 tempfile = "3"
 getrandom = "0.4"
 rsa = { version = "0.10", features = ["pkcs1v15"] }
+base64 = "0.22"
+anyhow = "1"

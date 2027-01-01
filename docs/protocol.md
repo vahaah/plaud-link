@@ -48,6 +48,11 @@ Pre-handshake, before the bind-token handshake:
 
 After the session is up, the existing commands run encrypted: handshake CMD 1, status, list, pull CMD 28, stop CMD 29, and delete CMD 30. Pull never sends CMD 30.
 
-`PLAUD.AI` container: 512-byte header, content key wrapped at offset 256, body ChaCha20. Segment size 0 decrypts the body as one stream (Ogg Opus). A non-zero segment size decrypts each segment independently; 80-byte Opus segments are packed into Ogg. Tests generate ephemeral RSA keys; no vendor keys are stored.
+`PLAUD.AI` container: 512-byte header. ChaCha20 `counter` is `u32` LE at offset 128. Nonce is 12 bytes at offset 132. `segment_size` is `u32` LE at offset 144. The content key is RSA-wrapped at offset 256.
 
-`plaud-cli provision` stores `sn-sign` and the RSA private key in the OS keychain. Status, list, pull, and delete then auto-select ProtocolV20 from the advertisement `portVersion`.
+- `segment_size == 0`: decrypt the whole body with ChaCha20 using the header nonce, starting at block `counter`. The plaintext is Ogg Opus and must pass `verify_ogg_opus`.
+- `segment_size > 0` (original NB-100 uses `80`): decrypt each `segment_size`-byte segment independently with ChaCha20 reset to block counter `0` and the header nonce. If the plaintext does not start with `OggS`, wrap the bare 20 ms mono Opus frames as RFC 7845 Ogg Opus (`OpusHead`, `OpusTags`, audio pages, valid Ogg CRCs) and verify.
+
+Tests generate ephemeral RSA keys; no vendor keys are stored.
+
+`plaud-cli bootstrap-keys` fetches `sn-sign` and an RSA private key from the owner's account and stores them in the OS keychain. `plaud-cli provision` remains available when those values already exist as files. Status, list, pull, and delete then auto-select ProtocolV20 from the advertisement `portVersion`.

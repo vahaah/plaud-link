@@ -1,10 +1,10 @@
-use anyhow::Result;
+use anyhow::{anyhow, Result};
 use clap::{Parser, Subcommand};
 use plaud_cli::ble::BtleTransport;
 use plaud_cli::{
-    delete_with_protocol, depair, list_with_protocol, pair_with_protocol, parse_protocol_override,
-    probe_note, provision, pull_with_protocol, scan_all_lines, scan_lines, status_with_protocol,
-    OsKeychain,
+    bootstrap_keys, delete_with_protocol, depair, list_with_protocol, pair_with_protocol,
+    parse_protocol_override, probe_note, provision, pull_with_protocol, scan_all_lines, scan_lines,
+    status_with_protocol, OsKeychain, UreqClient, DEFAULT_API_BASE,
 };
 use plaud_core::credentials::SecretBytes;
 use std::io::Read;
@@ -44,6 +44,17 @@ enum Commands {
         /// Path to a PKCS#1 or PKCS#8 RSA private key PEM. Use `-` for stdin.
         #[arg(long)]
         private_key_file: PathBuf,
+    },
+    /// Fetch ProtocolV20 keys from the owner's account and store them in the OS keychain.
+    BootstrapKeys {
+        #[arg(long)]
+        device: String,
+        /// Path to the `pld_ut` user token. Use `-` or omit to read stdin. Never pass the token itself.
+        #[arg(long)]
+        token_file: Option<PathBuf>,
+        /// Account API origin. Must be `https://*.plaud.ai`.
+        #[arg(long, default_value = DEFAULT_API_BASE)]
+        api_base: String,
     },
     Status {
         #[arg(long)]
@@ -99,6 +110,24 @@ fn read_secret_file(path: &Path) -> Result<Vec<u8>> {
     }
 }
 
+fn read_user_token(path: Option<&Path>) -> Result<SecretBytes> {
+    let bytes = match path {
+        None => {
+            let mut buf = Vec::new();
+            std::io::stdin().read_to_end(&mut buf)?;
+            buf
+        }
+        Some(p) => read_secret_file(p)?,
+    };
+    let text = String::from_utf8(bytes).map_err(|_| anyhow!("missing user token"))?;
+    let trimmed = text.trim();
+    let trimmed = trimmed.strip_prefix("Bearer ").unwrap_or(trimmed).trim();
+    if trimmed.is_empty() {
+        return Err(anyhow!("missing user token"));
+    }
+    Ok(SecretBytes::new(trimmed.as_bytes().to_vec()))
+}
+
 fn main() -> Result<()> {
     let cli = Cli::parse();
     let mut transport = BtleTransport::new()?;
@@ -131,6 +160,25 @@ fn main() -> Result<()> {
             let sn = read_secret_file(&sn_sign_file)?;
             let pem = read_secret_file(&private_key_file)?;
             println!("{}", provision(&mut store, &device, &sn, &pem)?);
+        }
+        Commands::BootstrapKeys {
+            device,
+            token_file,
+            api_base,
+        } => {
+            let token = read_user_token(token_file.as_deref())?;
+            let mut http = UreqClient::new()?;
+            println!(
+                "{}",
+                bootstrap_keys(
+                    &mut transport,
+                    &mut store,
+                    &mut http,
+                    &device,
+                    &token,
+                    &api_base
+                )?
+            );
         }
         Commands::Status { device, protocol } => {
             let kind = parse_protocol_override(protocol.as_deref())?;

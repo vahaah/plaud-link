@@ -1,9 +1,14 @@
 pub mod ble;
 pub mod ble_notify;
+pub mod bootstrap;
 pub mod part;
 pub mod v20;
 
 use anyhow::{anyhow, Result};
+pub use bootstrap::{
+    bootstrap_keys, validate_plaud_https_base, HttpClient, HttpResponse, UreqClient,
+    DEFAULT_API_BASE,
+};
 use plaud_core::advertisement::{
     is_plaud_manufacturer_id, model_label, parse_advertisement, MANUFACTURER_ID,
 };
