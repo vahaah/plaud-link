@@ -164,6 +164,18 @@ fn v20_interrupted_pull_resumes_decrypts_and_never_deletes() {
 }
 
 #[test]
+fn v20_status_and_list_ignore_unsolicited_battery_and_device_pushes() {
+    let (private, mut device, mut store, _) = setup();
+    device.emit_unsolicited_pushes();
+    provision_store(&mut store, &private, &[0x55; 256]);
+    pair(&mut device, &mut store, "fake-nb100", token()).unwrap();
+    let st = status(&mut device, &store, "fake-nb100").unwrap();
+    assert!(st.contains("recording=false"));
+    let listing = list(&mut device, &store, "fake-nb100").unwrap();
+    assert!(listing.contains("session=7"));
+}
+
+#[test]
 fn v20_public_key_request_path_lists() {
     let (private, mut device, mut store, _) = setup();
     device.require_public_key();
