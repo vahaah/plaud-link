@@ -8,6 +8,8 @@ while IFS= read -r -d '' file; do
     ./.git/*) continue ;;
     ./packages/plaud-wasm/pkg/*) continue ;;
     ./packages/plaud-wasm/node_modules/*) continue ;;
+    ./docs/assets/tui-demo.gif) continue ;;
+    ./docs/assets/tui-demo.mp4) continue ;;
   esac
   if file --mime "$file" | grep -q 'charset=binary'; then
     echo "binary file not allowed: $file" >&2
