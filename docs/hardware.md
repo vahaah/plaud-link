@@ -4,10 +4,20 @@ CI never talks to a recorder. A maintainer runs these on Linux with BlueZ.
 
 Unsigned macOS shell binaries that use CoreBluetooth are terminated by the system. Use Linux, or a signed app bundle.
 
+## Connecting a recorder already paired with iPhone
+
+A recorder that is connected to iPhone usually stops advertising to the Mac.
+
+1. On iPhone, open **Settings → Bluetooth** and turn Bluetooth off. Control Centre leaves active BLE peripherals connected.
+2. Wake the recorder so it advertises again.
+3. On macOS, grant Bluetooth to the terminal in **System Settings → Privacy & Security → Bluetooth**. If macOS aborts an unsigned binary, use a signed `.app` bundle or Linux with BlueZ.
+4. Run `plaud-cli probe` and `plaud-cli scan --all` before pairing. `scan --all` reports `peripherals=0` when the adapter sees nothing, and otherwise prints a redacted line per peripheral (`id`, name, services, manufacturer id and payload length). Serial bytes stay out of that output.
+5. `portVersion = 10` uses ProtocolV10. If `pair` is rejected, export recordings in the Plaud app, unbind the recorder there, then retry. `portVersion >= 20` selects ProtocolV20.
+
 ## Issue #2 — passive portVersion probe
 
-1. Power the NB-100 so it advertises.
-2. Run `plaud-cli probe`.
+1. Power the NB-100 so it advertises. If it is already paired with iPhone, follow the section above.
+2. Run `plaud-cli probe`. If the note is unreadable, run `plaud-cli scan --all`.
 3. Record only `model` and `portVersion`. Do not record serial numbers or credentials.
 4. Confirm the scan did not pair, change settings, or alter recordings.
 5. Branch:

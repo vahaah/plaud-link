@@ -48,7 +48,7 @@ A completed pull writes verified Ogg Opus and a receipt. The recording stays on 
 
 - **Sans-I/O protocol core**: Advertisement parser, ProtocolV10 state machine (`Disconnected` → `Connected` → `Handshaked` → `Transferring`), command codec, and synthetic ProtocolV20 RSA + ChaCha20-Poly1305 helpers, with no BLE or OS I/O in `plaud-core`.
 - **Protocol selection from `portVersion`**: `1..19` selects ProtocolV10, `20..29` selects ProtocolV20, and any other value is unreadable. `plaud-cli probe` prints the branch without pairing.
-- **CLI over BLE**: `scan`, `probe`, `pair`, `status`, `list`, `pull`, `delete`, and `depair`. Scan prints device id, model, and `portVersion`. Serial numbers stay out of scan output.
+- **CLI over BLE**: `scan`, `probe`, `pair`, `status`, `list`, `pull`, `delete`, and `depair`. Scan matches manufacturer id `0x005D`, GATT service `0x1910`, or a local name that starts with `PLAUD`. `scan --all` prints a redacted line for every peripheral. Serial numbers stay out of scan output.
 - **Resumable pull**: An interrupted download keeps `<out>.part` and `<out>.part.meta`. The same `pull` command resumes from the stored byte count and writes byte-identical Ogg Opus.
 - **Receipt-bound delete**: `delete --yes --ogg <file>` requires `<file>.receipt`, a matching SHA-256 digest, a listed recording length, a non-empty verified Ogg backup, and a device that is not recording.
 - **RFC 7845 Ogg Opus**: Each 20 ms, 80-byte frame advances the 48 kHz granule clock by 960. After `N` frames the final granule is `960 * N`, including `N = 0` and `N = 1`.
@@ -148,7 +148,7 @@ Commands:
 
 #### Scan and probe
 
-`scan` lists advertisements with manufacturer id `0x005D`. Each line is `id=<id> model=<label> portVersion=<n>`. Known model labels: `888` → `NB-100`, `881` → `Note Pro`, `882` → `NotePin S`, `880` → `NotePin`. Serial numbers are parsed and not printed.
+`scan` lists Plaud candidates: manufacturer id `0x005D`, advertised service `00001910-0000-1000-8000-00805f9b34fb`, or a local name that starts with `PLAUD` (case-insensitive). A parseable `0x005D` advertisement prints `id=<id> model=<label> portVersion=<n>`. Known model labels: `888` → `NB-100`, `881` → `Note Pro`, `882` → `NotePin S`, `880` → `NotePin`. A `0x1910` or `PLAUD` match without a parseable `0x005D` payload prints `id=<id> name=<name> model=unknown portVersion=unreadable mfg=[...]`. Serial numbers are parsed and not printed.
 
 ```bash
 plaud-cli scan
@@ -158,7 +158,13 @@ plaud-cli scan
 id=<device-id> model=NB-100 portVersion=10
 ```
 
-`probe` reads the first matching advertisement and prints the protocol branch. It does not pair, change settings, or touch recordings. `portVersion` `1..19` → `ProtocolV10`, `20..29` → `ProtocolV20`. If nothing matches, the line is `model=unknown portVersion=unreadable branch=unreadable`.
+`scan --all` prints every discovered peripheral. When the adapter returns none, the line is `peripherals=0 (check Bluetooth permission and ensure the recorder is awake and disconnected from iPhone)`. Each peripheral line is `id=<id> name=<name-or-none> services=[...] mfg=[0xXXXX(len=N,head=..,tail=..)]`. Manufacturer payloads show length, at most the first 3 bytes, and bytes from index 17 onward. Bytes `[9..17]` stay redacted. Payloads shorter than 17 bytes print `redacted`.
+
+```bash
+plaud-cli scan --all
+```
+
+`probe` reads the first parseable `0x005D` advertisement and prints the protocol branch. It does not pair, change settings, or touch recordings. `portVersion` `1..19` → `ProtocolV10`, `20..29` → `ProtocolV20`. If only a `0x1910` or `PLAUD` candidate is present, the line includes `candidate_name` and a length-only `mfg` list. If nothing matches, the line is `model=unknown portVersion=unreadable branch=unreadable`.
 
 ```bash
 plaud-cli probe
@@ -167,6 +173,16 @@ plaud-cli probe
 ```text
 id=<device-id> model=NB-100 portVersion=10 branch=ProtocolV10
 ```
+
+#### Connecting a recorder already paired with iPhone
+
+A recorder that is connected to iPhone usually stops advertising to the Mac.
+
+1. On iPhone, open **Settings → Bluetooth** and turn Bluetooth off. Control Centre leaves active BLE peripherals connected.
+2. Wake the recorder so it advertises again.
+3. On macOS, grant Bluetooth to the terminal in **System Settings → Privacy & Security → Bluetooth**. Unsigned shell binaries that use CoreBluetooth are terminated; use a signed `.app` bundle, or Linux with BlueZ.
+4. Run `plaud-cli probe` and `plaud-cli scan --all` before pairing. `scan --all` shows whether macOS returned zero peripherals or a candidate with service `0x1910`, a `PLAUD` name, or another manufacturer id.
+5. `portVersion = 10` uses ProtocolV10. If `pair` is rejected, export recordings in the Plaud app, unbind the recorder there, then retry. `portVersion >= 20` selects ProtocolV20.
 
 #### Pair, status, list
 

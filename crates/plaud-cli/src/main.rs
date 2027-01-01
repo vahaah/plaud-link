@@ -1,7 +1,9 @@
 use anyhow::Result;
 use clap::{Parser, Subcommand};
 use plaud_cli::ble::BtleTransport;
-use plaud_cli::{delete, depair, list, pair, probe_note, pull, scan_lines, status, OsKeychain};
+use plaud_cli::{
+    delete, depair, list, pair, probe_note, pull, scan_all_lines, scan_lines, status, OsKeychain,
+};
 use plaud_core::credentials::SecretBytes;
 use std::path::PathBuf;
 
@@ -17,7 +19,11 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Commands {
-    Scan,
+    Scan {
+        /// Print a redacted diagnostic line for every discovered peripheral.
+        #[arg(long)]
+        all: bool,
+    },
     Probe,
     Pair {
         #[arg(long)]
@@ -64,8 +70,13 @@ fn main() -> Result<()> {
     let mut transport = BtleTransport::new()?;
     let mut store = OsKeychain;
     match cli.command {
-        Commands::Scan => {
-            for line in scan_lines(&mut transport)? {
+        Commands::Scan { all } => {
+            let lines = if all {
+                scan_all_lines(&mut transport)?
+            } else {
+                scan_lines(&mut transport)?
+            };
+            for line in lines {
                 println!("{line}");
             }
         }
