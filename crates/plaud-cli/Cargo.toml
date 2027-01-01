@@ -1,0 +1,25 @@
+[package]
+name = "plaud-cli"
+description = "CLI for scanning, pairing, listing, and pulling Plaud recorder audio over BLE."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[[bin]]
+name = "plaud-cli"
+path = "src/main.rs"
+
+[dependencies]
+plaud-core.workspace = true
+clap = { version = "4", features = ["derive"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "time"] }
+btleplug = "0.11"
+uuid = { version = "1", features = ["v4"] }
+keyring = "3"
+anyhow = "1"
+futures = "0.3"
+
+[dev-dependencies]
+tempfile = "3"

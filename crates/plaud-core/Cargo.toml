@@ -1,0 +1,24 @@
+[package]
+name = "plaud-core"
+description = "Sans-I/O ProtocolV10/V20 codec, transfer resume, and RFC 7845 Ogg Opus packager for Plaud recorders."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+thiserror.workspace = true
+zeroize.workspace = true
+rsa = { version = "0.10", features = ["pkcs1v15"] }
+chacha20 = "0.9"
+chacha20poly1305 = "0.10"
+
+[dev-dependencies]
+proptest.workspace = true
+hex.workspace = true
+getrandom = "0.4"
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+getrandom = { version = "0.4", features = ["wasm_js"] }
+getrandom02 = { package = "getrandom", version = "0.2", features = ["js"] }

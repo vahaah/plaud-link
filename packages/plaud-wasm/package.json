@@ -1,0 +1,10 @@
+{
+  "name": "plaud-wasm",
+  "version": "0.1.0",
+  "description": "Sans-I/O Plaud protocol and Ogg Opus packager for JavaScript hosts",
+  "license": "MIT",
+  "type": "module",
+  "main": "./pkg/plaud_wasm.js",
+  "types": "./pkg/plaud_wasm.d.ts",
+  "files": ["pkg", "smoke.js", "electron-smoke.js"]
+}
