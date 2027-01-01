@@ -38,6 +38,12 @@ impl HttpClient for ScriptedHttp {
         assert!(headers
             .iter()
             .any(|(k, v)| *k == "X-Encrypt-Response" && *v == "1"));
+        assert!(headers
+            .iter()
+            .any(|(k, v)| *k == "app-platform" && *v == "web"));
+        assert!(headers
+            .iter()
+            .any(|(k, v)| *k == "edit-from" && *v == "web"));
         self.calls.push(format!("GET {url}"));
         self.responses
             .pop_front()
@@ -53,6 +59,15 @@ impl HttpClient for ScriptedHttp {
         assert!(headers
             .iter()
             .any(|(k, v)| *k == "Authorization" && v.starts_with("Bearer ")));
+        assert!(headers
+            .iter()
+            .any(|(k, v)| *k == "X-Encrypt-Response" && *v == "1"));
+        assert!(headers
+            .iter()
+            .any(|(k, v)| *k == "app-platform" && *v == "web"));
+        assert!(headers
+            .iter()
+            .any(|(k, v)| *k == "edit-from" && *v == "web"));
         assert!(!body.contains(TOKEN));
         self.calls.push(format!("POST {url}"));
         self.responses
@@ -65,6 +80,7 @@ fn json_ok(body: &str) -> HttpResponse {
     HttpResponse {
         status: 200,
         body: body.to_string(),
+        encrypt_response: false,
     }
 }
 

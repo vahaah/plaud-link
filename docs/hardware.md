@@ -36,7 +36,7 @@ Recorded live NB-100 result (macOS CoreBluetooth passive probe, no serials or de
    On macOS, copy `pld_ut` from the account site DevTools → Application → Cookies, then:
    `pbpaste | plaud-cli bootstrap-keys --device "$PLAUD_DEV"`
    On Linux: `wl-paste | plaud-cli bootstrap-keys --device "$PLAUD_DEV"` or `xclip -o | plaud-cli bootstrap-keys --device "$PLAUD_DEV"`.
-   `--token-file` may point at a path or `-` for stdin. `--api-base` defaults to `https://api.plaud.ai`. The command stores `sn-sign` and the RSA private key in the OS keychain and prints only `provisioned`.
+   `--token-file` may point at a path or `-` for stdin. Cookie pastes may include a leading `val=`, `pld_ut=`, or `Bearer ` prefix. When `--api-base` is omitted, the JWT `region` claim selects the regional `https://*.plaud.ai` host. The command stores `sn-sign` and the RSA private key in the OS keychain and prints only `provisioned`.
    Fallback when the key files already exist: `plaud-cli provision --device <id> --sn-sign-file sn-sign.bin --private-key-file owner.pem`. Delete any temporary export files after the keychain write succeeds.
    Then `plaud-cli pair --device <id>` so the bind token is stored.
 3. If `portVersion` is below 20, `plaud-cli pair --device <id>`.
