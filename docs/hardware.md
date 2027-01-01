@@ -39,7 +39,7 @@ Recorded live NB-100 result (macOS CoreBluetooth passive probe, no serials or de
    `--token-file` may point at a path or `-` for stdin. Cookie pastes may include a leading `val=`, `pld_ut=`, or `Bearer ` prefix. When `--api-base` is omitted, the JWT `region` claim selects the regional `https://*.plaud.ai` host. The command stores `sn-sign`, the RSA private key, and the JWT `sub` bind token in the OS keychain and prints only `provisioned`.
    Fallback when the key files already exist: `plaud-cli provision --device <id> --sn-sign-file sn-sign.bin --private-key-file owner.pem`. Delete any temporary export files after the keychain write succeeds. `provision` does not store the bind token; `pair` still does that.
 3. If `portVersion` is below 20, `plaud-cli pair --device <id>`.
-4. `plaud-cli list --device <id>` and `plaud-cli status --device <id>`
+4. `plaud-cli list --device <id>` and `plaud-cli status --device <id>`. Add `--debug` to print BLE packet headers only (first two write bytes, first four notify bytes).
 5. Start `plaud-cli pull ...`, interrupt Bluetooth, then run the same pull again.
 6. Confirm the output is verified Ogg Opus and the recording is still on the device.
 7. Confirm `delete` and depair do nothing without `--yes`.

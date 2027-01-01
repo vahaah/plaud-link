@@ -16,6 +16,9 @@ use std::path::{Path, PathBuf};
     about = "Independent Plaud recorder interoperability CLI"
 )]
 struct Cli {
+    /// Trace BLE packet headers on stderr. Prints at most two write bytes and four notify bytes.
+    #[arg(long, global = true)]
+    debug: bool,
     #[command(subcommand)]
     command: Commands,
 }
@@ -126,7 +129,7 @@ fn read_user_token(path: Option<&Path>) -> Result<SecretBytes> {
 
 fn main() -> Result<()> {
     let cli = Cli::parse();
-    let mut transport = BtleTransport::new()?;
+    let mut transport = BtleTransport::with_debug(cli.debug)?;
     let mut store = OsKeychain;
     match cli.command {
         Commands::Scan { all } => {
