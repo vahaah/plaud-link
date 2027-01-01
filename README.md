@@ -9,18 +9,24 @@
 <h1 align="center"><b>plaud-link</b></h1>
 
 <p align="center">
-  Independent local BLE interoperability for Plaud voice recorders.
+  Local BLE client for Plaud voice recorders. Pull verified Ogg Opus straight off the hardware.
   <br />
   Sans-I/O Rust core, <code>plaud-cli</code>, and a WebAssembly package for JavaScript hosts.
   <br />
   <br />
-  <a href="https://github.com/vahaah/plaud-link/issues">Issues</a>
+  <a href="#prerequisites--install">Install</a>
+  ·
+  <a href="#quickstart">Quickstart</a>
   ·
   <a href="./docs/protocol.md">Protocol</a>
   ·
-  <a href="./docs/hardware.md">Hardware Guide</a>
+  <a href="./docs/hardware.md">Hardware Checks</a>
   ·
   <a href="./docs/adr/0001-invariants.md">Invariants</a>
+  ·
+  <a href="./CHANGELOG.md">Changelog</a>
+  ·
+  <a href="https://github.com/vahaah/plaud-link/issues">Issues</a>
   ·
   <a href="./LICENSE">Licence</a>
 </p>
@@ -28,47 +34,50 @@
 <p align="center">
   <a href="./LICENSE"><img src="https://img.shields.io/badge/Licence-MIT-111111?style=for-the-badge" alt="Licence: MIT" /></a>
   <a href="https://www.rust-lang.org"><img src="https://img.shields.io/badge/Rust-1.101-111111?style=for-the-badge&logo=rust&logoColor=white" alt="Rust" /></a>
-  <a href="./packages/plaud-wasm"><img src="https://img.shields.io/badge/WebAssembly-654FF0?style=for-the-badge&logo=webassembly&logoColor=white" alt="WebAssembly" /></a>
+  <a href="./packages/plaud-wasm"><img src="https://img.shields.io/badge/WebAssembly-111111?style=for-the-badge&logo=webassembly&logoColor=white" alt="WebAssembly" /></a>
   <a href="https://github.com/vahaah/plaud-link/actions/workflows/check.yml"><img src="https://img.shields.io/github/actions/workflow/status/vahaah/plaud-link/check.yml?branch=main&style=for-the-badge&label=check" alt="check.yml status" /></a>
 </p>
 
-This project is independent and is **not affiliated with, endorsed by, or supported by Plaud**.
+<p align="center">This project is independent and is <strong>not affiliated with, endorsed by, or supported by Plaud</strong>.</p>
 
-![plaud-cli interactive TUI demo](docs/assets/tui-demo.gif)
+<p align="center">
+  <img src="./docs/assets/tui-demo.gif" alt="plaud-cli interactive TUI demo" />
+</p>
 
-Live Plaud Note (NB-100): scan → ProtocolV20 handshake → recordings table → pull with progress gauge. [Watch full-resolution MP4](docs/assets/tui-demo.mp4)
+Live Plaud Note (NB-100): scan, ProtocolV20 handshake, recordings table, and live pull progress.
+
+[Watch full-resolution MP4](./docs/assets/tui-demo.mp4)
 
 ## About
 
-`plaud-link` talks to Plaud recorders over BLE from a local host. The first verified target is the Plaud Note (`NB-100`). A host scans manufacturer data `0x0059` (Nordic Semiconductor) or `0x005D`, reads `portVersion` from bytes 18–19, and then uses GATT service `0x1910` (notify `0x2BB0`, write `0x2BB1`).
+`plaud-link` talks to Plaud recorders over BLE from a local host. The first verified target is the Plaud Note (`NB-100`).
 
-`plaud-core` encodes and decodes frames, resumes a transfer from `lastPosition`, unwraps ProtocolV20 session keys, decrypts `PLAUD.AI` audio containers, packs RFC 7845 Ogg Opus, and holds bind material behind an injected `CredentialStore`. It performs no BLE, filesystem, or OS credential I/O. `plaud-cli` supplies `btleplug` and the native OS keychain. `packages/plaud-wasm` exposes the same core to JavaScript; the host supplies BLE.
+- [`plaud-core`](./crates/plaud-core) encodes and decodes frames, resumes a transfer from `lastPosition`, unwraps ProtocolV20 session keys, decrypts `PLAUD.AI` audio containers, packs RFC 7845 Ogg Opus, and holds bind material behind an injected `CredentialStore`. It performs no BLE, filesystem, or OS credential I/O.
+- [`plaud-cli`](./crates/plaud-cli) supplies `btleplug` and the native OS keychain.
+- [`packages/plaud-wasm`](./packages/plaud-wasm) exposes the same core to JavaScript. The host supplies BLE.
 
 A completed pull writes verified Ogg Opus and a receipt. The recording stays on the device. Delete is a separate command and needs confirmation, a verified backup, and a matching receipt.
-
-## Hardware & protocol support
-
-| Device | Advertisement | Protocol | Status |
-|---|---|---|---|
-| Plaud Note (`NB-100`, model `888`) | Nordic `0x0059`, `portVersion=20` | `ProtocolV20` | Verified live on macOS CoreBluetooth: scan, probe, key bootstrap, status, list, resilient pull, interactive TUI |
-| Earlier NB-100 fixtures | `0x005D`, `portVersion=10` | `ProtocolV10` | Implemented; CLI auto-selects from advertisement `portVersion` |
-| Note Pro (`881`), NotePin S (`882`), NotePin (`880`) | Same manufacturer layout and model labels | Selected from `portVersion` (`1..19` → V10, `20..29` → V20) | Labels parse today; live sessions on those models are not signed off |
-
-`plaud-cli probe` prints the protocol branch without pairing. Any other `portVersion` is unreadable.
-
-CI never talks to a recorder. It uses synthetic fixtures and a fake transport. Passive NB-100 `portVersion` recording is [#2](https://github.com/vahaah/plaud-link/issues/2). Interrupted pull and resume on a physical recorder is [#5](https://github.com/vahaah/plaud-link/issues/5). Expo Hermes WebAssembly load is [#6](https://github.com/vahaah/plaud-link/issues/6).
 
 ## Prerequisites & install
 
 The repository pins Rust **1.101.0** in [`rust-toolchain.toml`](./rust-toolchain.toml), with `rustfmt`, `clippy`, and the `wasm32-unknown-unknown` target. Workspace crates declare `rust-version = "1.85"`. [rustup](https://rustup.rs) reads the pin on first `cargo` invocation.
 
-WASM package builds also need [`wasm-pack`](https://rustwasm.github.io/wasm-pack/). CI uses [Bun](https://bun.sh) 1.2.0 and Node.js for `packages/plaud-wasm`.
+WASM package builds also need [`wasm-pack`](https://wasm-bindgen.github.io/wasm-pack/). CI uses [Bun](https://bun.sh) 1.2.0 and Node.js for `packages/plaud-wasm`.
 
-| OS | Bluetooth | Bind-token store | Notes |
-|---|---|---|---|
-| macOS | CoreBluetooth | Keychain (`apple-native`) | Grant Bluetooth to the terminal in **System Settings → Privacy & Security → Bluetooth**. Live NB-100 scan, probe, bootstrap, status, list, pull, and TUI ran from a Bluetooth-permitted terminal. |
-| Linux | BlueZ | Secret Service (`linux-native-sync-persistent`) | Build needs `libdbus-1-dev`, `pkg-config`, and `libudev-dev`. |
-| Windows | Windows Bluetooth stack | Credential Manager (`windows-native`) | Live scan and pull need a working Bluetooth adapter. |
+### OS Bluetooth and keychain
+
+**macOS**: CoreBluetooth · Keychain (`apple-native`)
+
+- Grant Bluetooth to the terminal in **System Settings → Privacy & Security → Bluetooth**.
+- Live NB-100 scan, probe, bootstrap, status, list, pull, and TUI ran from a Bluetooth-permitted terminal.
+
+**Linux**: BlueZ · Secret Service (`linux-native-sync-persistent`)
+
+- Build needs `libdbus-1-dev`, `pkg-config`, and `libudev-dev`.
+
+**Windows**: Windows Bluetooth stack · Credential Manager (`windows-native`)
+
+- Live scan and pull need a working Bluetooth adapter.
 
 ### Prebuilt binaries
 
@@ -85,7 +94,7 @@ shasum -a 256 --ignore-missing -c SHA256SUMS.txt
 tar -xzf plaud-cli-v0.1.0-aarch64-apple-darwin.tar.gz
 ```
 
-On macOS, Gatekeeper may quarantine a downloaded binary. Clear the attribute with `xattr -d com.apple.quarantine plaud-cli` if the first launch is blocked. Grant Bluetooth to the terminal as in the table above.
+On macOS, Gatekeeper may quarantine a downloaded binary. Clear the attribute with `xattr -d com.apple.quarantine plaud-cli` if the first launch is blocked. Grant Bluetooth to the terminal as described above.
 
 ### Build from source
 
@@ -102,7 +111,7 @@ cargo install wasm-pack --locked
 wasm-pack build crates/plaud-wasm --target nodejs --out-dir ../../packages/plaud-wasm/pkg
 ```
 
-The package entry points are `packages/plaud-wasm/pkg/plaud_wasm.js` and `plaud_wasm.d.ts`. `pkg/` is gitignored; rebuild it after a clone.
+The package entry points are `packages/plaud-wasm/pkg/plaud_wasm.js` and `plaud_wasm.d.ts`. `pkg/` is gitignored. Rebuild it after a clone.
 
 ## Quickstart
 
@@ -137,7 +146,7 @@ export PLAUD_DEV=<device-id>
 
 ### One-time ProtocolV20 key setup
 
-`portVersion` 20 or above needs owner credentials before a session can start. Prefer `bootstrap-keys`: it reads the `pld_ut` user token from stdin (or `--token-file`, including `-`), talks only to `https://*.plaud.ai`, Fernet-decrypts account responses, and writes `sn-sign`, the RSA private key, and the JWT `sub` bind token into the OS keychain. The token never appears in argv, shell history, or `ps`. Nothing secret is written to disk. Success prints `provisioned`.
+`portVersion` 20 or above needs owner credentials before a session can start. Prefer `bootstrap-keys`. It reads the `pld_ut` user token from stdin (or `--token-file`, including `-`), talks only to `https://*.plaud.ai`, Fernet-decrypts account responses, and writes `sn-sign`, the RSA private key, and the JWT `sub` bind token into the OS keychain. The token never appears in argv, shell history, or `ps`. Nothing secret is written to disk. Success prints `provisioned`.
 
 Copy `pld_ut` from [web.plaud.ai](https://web.plaud.ai): DevTools → Application → Cookies. On macOS:
 
@@ -149,7 +158,7 @@ On Linux: `wl-paste | plaud-cli bootstrap-keys --device "$PLAUD_DEV"` or `xclip 
 
 When `--api-base` is omitted, the JWT `region` claim selects the regional host (`aws:eu-central-1` → `https://api-euc1.plaud.ai`, and the matching `apse1` / `use1` / `usw2` hosts). Unknown or missing regions use `https://api.plaud.ai`. A JSON `status` of `-302` may still redirect once to another `https://*.plaud.ai` host. Cookie pastes may include a leading `val=`, `pld_ut=`, or `Bearer ` prefix. If the account lists more than one recorder, the CLI matches the scanned BLE advertisement serial for `--device` and never prints that serial.
 
-`provision` remains available when `sn-sign` and the RSA private key already exist as files (or `-` for stdin). It does not accept those secrets as flag values, and it does not store the bind token — run `pair` after `provision`. Delete the temporary export files after the OS keychain write succeeds.
+`provision` remains available when `sn-sign` and the RSA private key already exist as files (or `-` for stdin). It does not accept those secrets as flag values, and it does not store the bind token. Run `pair` after `provision`. Delete the temporary export files after the OS keychain write succeeds.
 
 ```bash
 plaud-cli provision --device "$PLAUD_DEV" --sn-sign-file sn-sign.hex --private-key-file owner.pem
@@ -179,7 +188,7 @@ The TUI scans, connects once, and reuses that BLE session for status, list, pull
 | `Enter` | Connect (device picker) or pull the selected recording |
 | `p` | Pull the selected recording |
 | `a` | Pull recordings that are not already saved |
-| `r` | Refresh status and list; reconnect when disconnected |
+| `r` | Refresh status and list, reconnect when disconnected |
 | `c` | Reconnect |
 | `d` | Open delete confirmation (`y` confirm, `n` / `Esc` cancel) |
 | `b` | Return to the device picker |
@@ -194,37 +203,49 @@ plaud-cli list --device "$PLAUD_DEV"
 plaud-cli pull --device "$PLAUD_DEV" --session <id>
 ```
 
+## Hardware & protocol support
+
+A host scans manufacturer data `0x0059` (Nordic Semiconductor) or `0x005D`, reads `portVersion` from bytes 18-19, and then uses GATT service `0x1910` (notify `0x2BB0`, write `0x2BB1`).
+
+**Plaud Note (`NB-100`, model `888`)**: Nordic `0x0059`, `portVersion=20`, `ProtocolV20`
+
+- Verified live on macOS CoreBluetooth: scan, probe, key bootstrap, status, list, resilient pull, interactive TUI.
+
+**Earlier NB-100 fixtures**: `0x005D`, `portVersion=10`, `ProtocolV10`
+
+- Implemented. The CLI auto-selects from advertisement `portVersion`.
+
+**Note Pro (`881`), NotePin S (`882`), NotePin (`880`)**: same manufacturer layout and model labels
+
+- Protocol selected from `portVersion` (`1..19` → V10, `20..29` → V20).
+- Labels parse today. Live sessions on those models are not signed off.
+
+`plaud-cli probe` prints the protocol branch without pairing. Any other `portVersion` is unreadable.
+
+CI never talks to a recorder. It uses synthetic fixtures and a fake transport. Live sign-off steps are in [Hardware verification](#hardware-verification).
+
 ## CLI reference
 
-```bash
-plaud-cli --help
-```
+<details>
+<summary>CLI reference (commands, pull/resume, delete/depair)</summary>
 
-```text
-Usage: plaud-cli [OPTIONS] [COMMAND]
+| Command | What it does |
+|---|---|
+| `scan` | List Plaud candidates from manufacturer id `0x0059` or `0x005D`, GATT service `0x1910`, or a `PLAUD` local name. `--all` prints a redacted line for every peripheral. |
+| `probe` | Print the protocol branch from the first parseable advertisement. Does not pair, change settings, or touch recordings. |
+| `pair` | Connect, send handshake CMD 1 with a new 32-byte token, and store the token in the OS keychain. |
+| `provision` | Store `sn-sign` and the RSA private key from files (or stdin) in the OS keychain. Does not store the bind token. |
+| `bootstrap-keys` | Fetch ProtocolV20 keys from the owner's account and store `sn-sign`, the RSA private key, and the JWT `sub` bind token in the OS keychain. |
+| `status` | Print `state=<n> recording=<true\|false>`. |
+| `list` | Print one line per recording: `session=<id> size=<bytes>`. |
+| `pull` | Download a recording as verified Ogg Opus, write `<out>.receipt`, and leave the recording on the device. |
+| `delete` | Delete a recording after `--yes`, a verified Ogg backup, and a matching receipt. |
+| `depair` | Unbind the device after `--yes`. Sends CMD 5 with `clear_storage = false`. |
+| `tui` | Open the interactive terminal UI and keep one BLE session open while it is active. |
 
-Commands:
-  scan
-  probe
-  pair
-  provision
-  bootstrap-keys  Fetch ProtocolV20 keys from the owner's account and store them in the OS keychain
-  status
-  list
-  pull
-  delete
-  depair
-  tui             Interactive terminal UI. Keeps one BLE session open while active
-  help            Print this message or the help of the given subcommand(s)
+`--debug` is global. Write traces print only the first two packet bytes. Notify traces print only the first four. Serials, bind tokens, `sn-sign`, RSA keys, session keys, and recording bytes stay out of that output.
 
-Options:
-      --debug  Trace BLE packet headers on stderr. Prints at most two write bytes and four notify bytes
-  -h, --help   Print help
-```
-
-`--debug` is global. Write traces print only the first two packet bytes; notify traces print only the first four. Serials, bind tokens, `sn-sign`, RSA keys, session keys, and recording bytes stay out of that output.
-
-`status`, `list`, `pull`, `delete`, and `pair` accept optional `--protocol v10|v20` to override advertisement selection. `status` prints `state=<n> recording=<true|false>`. `list` prints one line per recording: `session=<id> size=<bytes>`. Later commands reuse the stored token and, on ProtocolV20, the provisioned `sn-sign` and private key. If a ProtocolV10 device is not paired, they fail with `not paired`. If a ProtocolV20 device is missing provisioned credentials, they fail with `not provisioned`.
+`status`, `list`, `pull`, `delete`, and `pair` accept optional `--protocol v10|v20` to override advertisement selection. Later commands reuse the stored token and, on ProtocolV20, the provisioned `sn-sign` and private key. If a ProtocolV10 device is not paired, they fail with `not paired`. If a ProtocolV20 device is missing provisioned credentials, they fail with `not provisioned`.
 
 ### Pull, resume, receipts
 
@@ -233,11 +254,11 @@ plaud-cli pull --device "$PLAUD_DEV" --session <session>
 plaud-cli pull --device "$PLAUD_DEV" --session <session> --size <size> --out rec.ogg
 ```
 
-`pull` lists recordings on the same BLE session. When `--size` is omitted, the listed length for `--session` is used; a missing session is an error. When `--size` is present, it must match the listed length. When `--out` is omitted, the file is `./<session>.ogg`. Bytes append to `<out>.part`. Metadata in `<out>.part.meta` binds the partial to the device id, session, and size. A partial from another device or session is refused.
+`pull` lists recordings on the same BLE session. When `--size` is omitted, the CLI uses the listed length for `--session`. A missing session is an error. When `--size` is present, it must match the listed length. When `--out` is omitted, the file is `./<session>.ogg`. Bytes append to `<out>.part`. Metadata in `<out>.part.meta` binds the partial to the device id, session, and size. The CLI refuses a partial from another device or session.
 
 A duplicate notify (`offset` behind the current position) is ignored. A dropped-packet gap (`offset` ahead of the current position) sends CMD 29, waits for the stop reply, and restarts CMD 28 from the current position on the same connection, up to 3 consecutive no-progress restarts. A CMD 28 reply with status `> 0` fails with `device refused sync, status=...`.
 
-If Bluetooth drops, run the same command again. Resume starts at the current `.part` length (`lastPosition` on CMD 28). On ProtocolV10 success the CLI packs verified Ogg Opus to the output path. On ProtocolV20 the `.part` holds the `PLAUD.AI` container; after the listed size arrives the CLI decrypts it with the keychain RSA private key, verifies Ogg Opus CRCs and structure, then writes the Ogg file. Both paths write `<out>.receipt`, remove the `.part` files, send CMD 29 (stop transfer), and print `wrote <out>`. Pull never sends CMD 30. The recording stays on the device.
+If Bluetooth drops, run the same command again. Resume starts at the current `.part` length (`lastPosition` on CMD 28). On ProtocolV10 success the CLI packs verified Ogg Opus to the output path. On ProtocolV20 the `.part` holds the `PLAUD.AI` container. After the listed size arrives the CLI decrypts it with the keychain RSA private key, verifies Ogg Opus CRCs and structure, then writes the Ogg file. Both paths write `<out>.receipt`, remove the `.part` files, send CMD 29 (stop transfer), and print `wrote <out>`. Pull never sends CMD 30. The recording stays on the device.
 
 Receipt format:
 
@@ -266,13 +287,24 @@ Delete also needs the verified backup and its receipt:
 plaud-cli delete --device "$PLAUD_DEV" --session <session> --yes --ogg rec.ogg
 ```
 
-The CLI reads `rec.ogg` and `rec.ogg.receipt`. It refuses delete when confirmation is missing, the backup is missing or empty, Ogg verification fails, the receipt device/session/digest does not match, the listed recording length does not match `raw_len`, or `status` reports that the device is recording. The same guards apply to ProtocolV10 and ProtocolV20. Success prints `deleted`.
+The CLI reads `rec.ogg` and `rec.ogg.receipt`. It refuses delete when:
+
+- confirmation is missing
+- the backup is missing or empty
+- Ogg verification fails
+- the receipt device, session, or digest does not match
+- the listed recording length does not match `raw_len`
+- `status` reports that the device is recording
+
+The same guards apply to ProtocolV10 and ProtocolV20. Success prints `deleted`.
 
 ```bash
 plaud-cli depair --device "$PLAUD_DEV" --yes
 ```
 
 Confirmed depair sends CMD 5 with `clear_storage = false` and prints `depaired`.
+
+</details>
 
 ## Workspace architecture
 
@@ -304,9 +336,10 @@ flowchart LR
 
 `plaud-core` never opens a Bluetooth adapter, a file, or a keychain. The CLI and JavaScript hosts inject those operations.
 
-### `plaud-core` in Rust
+<details>
+<summary><code>plaud-core</code> in Rust</summary>
 
-Add a path dependency on `crates/plaud-core`. The example below uses the synthetic NB-100 advertisement fixture and a 160-byte Opus payload (two 80-byte frames). Bind tokens stay in the injected store; this snippet never prints them.
+Add a path dependency on `crates/plaud-core`. The example below uses the synthetic NB-100 advertisement fixture and a 160-byte Opus payload (two 80-byte frames). Bind tokens stay in the injected store. This snippet never prints them.
 
 ```rust
 use plaud_core::credentials::CredentialStore;
@@ -349,9 +382,12 @@ fn main() -> plaud_core::Result<()> {
 
 The host writes `session.take_writes()` to the device and feeds notify payloads back into the state machine. `ProtocolV10::stop_transfer` emits CMD 29. `ProtocolV10::delete` emits CMD 30 only after confirmation, a verified Ogg backup, matching digest and length flags, and `recording_active == false`. ProtocolV20 lives in `plaud_core::protocol_v20` (`handshake_v20`, `unwrap_session`, `decrypt_container`).
 
-### `packages/plaud-wasm` in JavaScript
+</details>
 
-Build `pkg/` first. The Node target is CommonJS, matching [`packages/plaud-wasm/smoke.js`](./packages/plaud-wasm/smoke.js). The same `pkg/` load works from Bun, Node, and Electron (`electron-smoke.js`). `WasmSession` drives ProtocolV10; `select_protocol_js` reports `v10` or `v20` from `portVersion`.
+<details>
+<summary><code>packages/plaud-wasm</code> in JavaScript</summary>
+
+Build `pkg/` first. The Node target is CommonJS, matching [`packages/plaud-wasm/smoke.js`](./packages/plaud-wasm/smoke.js). The same `pkg/` load works from Bun, Node, and Electron (`electron-smoke.js`). `WasmSession` drives ProtocolV10. `select_protocol_js` reports `v10` or `v20` from `portVersion`.
 
 ```js
 import { createRequire } from "node:module";
@@ -405,23 +441,28 @@ From `packages/plaud-wasm`:
 node smoke.js
 ```
 
+</details>
+
 ## Security & privacy
 
-Bind tokens, `sn-sign`, and RSA private keys stay in the injected `CredentialStore` / OS keychain. `bootstrap-keys` never writes those secrets to disk. Logs, `--debug` traces, scan output, and the TUI redact serials. Receipts and `.part.meta` store device id, session, size, and Ogg digest — not keys or recording bytes.
+Bind tokens, `sn-sign`, and RSA private keys stay in the injected `CredentialStore` / OS keychain. `bootstrap-keys` never writes those secrets to disk. Logs, `--debug` traces, scan output, and the TUI redact serials. Receipts and `.part.meta` store device id, session, size, and Ogg digest, never keys or recording bytes.
 
 Pull never deletes. CMD 29 stops a transfer. CMD 30 is explicit delete and is refused while the device is recording, without confirmation, or without a verified local Ogg plus a receipt whose device, session, size, and SHA-256 match.
 
 The transfer invariants are recorded in [`docs/adr/0001-invariants.md`](./docs/adr/0001-invariants.md) and covered by named tests `i1_1` … `i1_5` in `crates/plaud-core/tests/invariants.rs`.
 
-1. **I1.1 — explicit-only delete.** A pull never sends CMD 30. CMD 29 stops a transfer and is never treated as delete. Delete is refused when `--yes` is missing, the Ogg CRC/length/digest check failed, the receipt does not match the device and session, the listed recording length does not match, the backup is empty, or a recording is active.
-2. **I1.2 — idempotent resumable transfers.** Resume from `lastPosition` and `<out>.part` produces byte-for-byte the same Ogg Opus as an uninterrupted pull. Partial files are bound to device id, session, and size.
-3. **I1.3 — RFC 7845 granule clock.** Each 20 ms, 80-byte, 16 kHz Opus frame advances the 48 kHz granule position by 960. Verification checks page CRCs, contiguous sequence numbers, OpusHead/OpusTags, and a final granule of `960 * N`.
-4. **I1.4 — native OS keychain and redacted `Debug`.** Bind tokens stay in the injected `CredentialStore` / OS keychain. Core, CLI, and WASM paths do not persist plaintext secrets in logs or output files. `SecretBytes`, `Advertisement`, `Command::Handshake`, `ScanHit`, and `ProtocolV10` redact secret or serial fields in `Debug`.
-5. **I1.5 — cloud-sync and `SAVE_RAW_FILE` guards.** Vendor auto sync stays disabled (`refuse_enable_auto_sync`). Enabling `SAVE_RAW_FILE` raises the warning `SAVE_RAW_FILE writes an uncompressed copy that wireless pull cannot fetch`.
+1. **I1.1: explicit-only delete.** A pull never sends CMD 30. CMD 29 stops a transfer and is never treated as delete. Delete is refused when `--yes` is missing, the Ogg CRC/length/digest check failed, the receipt does not match the device and session, the listed recording length does not match, the backup is empty, or a recording is active.
+2. **I1.2: idempotent resumable transfers.** Resume from `lastPosition` and `<out>.part` produces byte-for-byte the same Ogg Opus as an uninterrupted pull. Partial files are bound to device id, session, and size.
+3. **I1.3: RFC 7845 granule clock.** Each 20 ms, 80-byte, 16 kHz Opus frame advances the 48 kHz granule position by 960. Verification checks page CRCs, contiguous sequence numbers, OpusHead/OpusTags, and a final granule of `960 * N`.
+4. **I1.4: native OS keychain and redacted `Debug`.** Bind tokens stay in the injected `CredentialStore` / OS keychain. Core, CLI, and WASM paths do not persist plaintext secrets in logs or output files. `SecretBytes`, `Advertisement`, `Command::Handshake`, `ScanHit`, and `ProtocolV10` redact secret or serial fields in `Debug`.
+5. **I1.5: cloud-sync and `SAVE_RAW_FILE` guards.** Vendor auto sync stays disabled (`refuse_enable_auto_sync`). Enabling `SAVE_RAW_FILE` raises the warning `SAVE_RAW_FILE writes an uncompressed copy that wireless pull cannot fetch`.
 
 Do not commit vendor binaries, firmware, SDKs, real device keys, credentials, recordings, transcripts, serial numbers, or personal names and emails.
 
 ## Development & verification
+
+<details>
+<summary>Development & verification gates</summary>
 
 These are the gates in [`AGENTS.md`](./AGENTS.md) and [`.github/workflows/check.yml`](./.github/workflows/check.yml):
 
@@ -452,6 +493,8 @@ node packages/plaud-wasm/smoke.js
 
 [`packages/plaud-wasm/electron-smoke.js`](./packages/plaud-wasm/electron-smoke.js) is the Electron load check. It is not part of the GitHub Actions job.
 
+</details>
+
 ## Hardware verification
 
 CI never talks to a recorder. A maintainer runs the live checks on Linux with BlueZ, or on macOS from a Bluetooth-permitted terminal. Record only model, `portVersion`, and pass/fail. Do not record serial numbers, credentials, or recording content.
@@ -460,9 +503,9 @@ A live NB-100 on macOS CoreBluetooth recorded `model=NB-100`, `portVersion=20`, 
 
 The steps are in [`docs/hardware.md`](./docs/hardware.md):
 
-- [#2](https://github.com/vahaah/plaud-link/issues/2) — passive `plaud-cli probe` for NB-100 `portVersion`
-- [#5](https://github.com/vahaah/plaud-link/issues/5) — scan, pair, list, interrupted pull, resume; confirm delete and depair do nothing without `--yes`
-- [#6](https://github.com/vahaah/plaud-link/issues/6) — load `packages/plaud-wasm` in Expo iOS and Android Dev Builds
+- [#2](https://github.com/vahaah/plaud-link/issues/2): passive `plaud-cli probe` for NB-100 `portVersion`
+- [#5](https://github.com/vahaah/plaud-link/issues/5): scan, pair, list, interrupted pull, resume, confirm delete and depair do nothing without `--yes`
+- [#6](https://github.com/vahaah/plaud-link/issues/6): load `packages/plaud-wasm` in Expo iOS and Android Dev Builds
 
 ## Documentation
 
@@ -472,7 +515,7 @@ The steps are in [`docs/hardware.md`](./docs/hardware.md):
 | [`CONTEXT.md`](./CONTEXT.md) | Glossary: NB-100, `portVersion`, ProtocolV10/V20, bind token, CMD 28/29/30, granule clock, `SAVE_RAW_FILE` |
 | [`docs/protocol.md`](./docs/protocol.md) | Advertisement layout, GATT UUIDs, frame format, command ids, ProtocolV20 pre-handshake and containers |
 | [`docs/hardware.md`](./docs/hardware.md) | Maintainer hardware checks for issues #2, #5, and #6 |
-| [`docs/adr/0001-invariants.md`](./docs/adr/0001-invariants.md) | Transfer invariants I1.1–I1.5 |
+| [`docs/adr/0001-invariants.md`](./docs/adr/0001-invariants.md) | Transfer invariants I1.1-I1.5 |
 | [`CHANGELOG.md`](./CHANGELOG.md) | Release notes in Keep a Changelog format |
 
 ## Licence
