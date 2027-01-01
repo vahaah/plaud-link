@@ -176,10 +176,10 @@ where
         }
         Cmd::Pull { session_id, size } => {
             fs::create_dir_all(out_dir)?;
-            let path = ogg_path(out_dir, session_id);
             let live = session
                 .as_mut()
                 .ok_or_else(|| anyhow::anyhow!("not connected"))?;
+            let path = ogg_path(out_dir, &live.device_id, session_id);
             let started = Instant::now();
             let filename = format!("{session_id}.ogg");
             let tx = evt_tx.clone();
@@ -206,7 +206,12 @@ where
             });
         }
         Cmd::Delete { session_id } => {
-            let path = ogg_path(out_dir, session_id);
+            let device_id = session
+                .as_ref()
+                .ok_or_else(|| anyhow::anyhow!("not connected"))?
+                .device_id
+                .clone();
+            let path = ogg_path(out_dir, &device_id, session_id);
             let receipt = receipt_path_for(&path);
             let ogg = fs::read(&path).map_err(|_| {
                 anyhow::anyhow!("delete requires a verified local backup; pull first")
@@ -240,7 +245,7 @@ pub fn local_backup_saved(
     session_id: u32,
     file_size: u32,
 ) -> bool {
-    let path = ogg_path(out_dir, session_id);
+    let path = ogg_path(out_dir, device_id, session_id);
     let Ok(ogg) = fs::read(&path) else {
         return false;
     };
@@ -319,7 +324,8 @@ mod tests {
     fn saved_requires_verified_ogg_and_matching_receipt() {
         let dir = tempdir().unwrap();
         let ogg = pack_ogg_opus(&frames(2)).unwrap();
-        let path = dir.path().join("7.ogg");
+        let path = ogg_path(dir.path(), "dev-a", 7);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
         fs::write(&path, &ogg).unwrap();
         write_receipt(&path, "dev-a", 7, 160, &ogg).unwrap();
         assert!(local_backup_saved(dir.path(), "dev-a", 7, 160));
@@ -330,7 +336,8 @@ mod tests {
     #[test]
     fn truncated_ogg_or_missing_receipt_is_not_saved() {
         let dir = tempdir().unwrap();
-        let path = dir.path().join("7.ogg");
+        let path = ogg_path(dir.path(), "dev-a", 7);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
         fs::write(&path, b"OggS truncated").unwrap();
         assert!(!local_backup_saved(dir.path(), "dev-a", 7, 160));
 

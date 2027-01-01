@@ -18,6 +18,7 @@ use plaud_core::transfer::{IngestOutcome, TransferBuffer};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
 
 use crate::part::{self, PartSink};
 use crate::v20::{flush_writes, handshake_v20, next_command_frame, next_frame};
@@ -155,6 +156,7 @@ impl LiveSession {
             Some(requested) => requested,
             None => listed_size,
         };
+        refuse_foreign_backup(out_path, &self.device_id)?;
         let part = part_path(out_path);
         if let Some((meta_device, meta_session, meta_size)) = part::read_meta(&part)? {
             if meta_device != self.device_id || meta_session != session_id || meta_size != file_size
@@ -196,6 +198,7 @@ impl LiveSession {
             buf.finish_ogg().map_err(|e| anyhow!(e))?
         };
         verify_ogg_opus(&ogg).map_err(|e| anyhow!(e))?;
+        refuse_foreign_backup(out_path, &self.device_id)?;
         fs::write(out_path, &ogg)?;
         write_receipt(out_path, &self.device_id, session_id, file_size, &ogg)?;
         let _ = fs::remove_file(&part);
@@ -428,11 +431,14 @@ impl LiveSession {
     }
 
     fn wait_stop_rsp(&mut self, transport: &mut impl Transport) -> Result<()> {
-        for _ in 0..16 {
-            let pkt = match self.next_plain(transport) {
-                Ok(p) => p,
-                Err(_) => return Ok(()),
-            };
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            if Instant::now() >= deadline {
+                return Err(anyhow!("timed out waiting for stop acknowledgement"));
+            }
+            let pkt = self
+                .next_plain(transport)
+                .map_err(|_| anyhow!("timed out waiting for stop acknowledgement"))?;
             if pkt.len() >= 3
                 && pkt[0] == 1
                 && u16::from_le_bytes([pkt[1], pkt[2]]) == CMD_SYNC_FILE_STOP_RSP
@@ -440,7 +446,6 @@ impl LiveSession {
                 return Ok(());
             }
         }
-        Ok(())
     }
 }
 
@@ -452,6 +457,22 @@ enum SyncWindow {
 
 fn cancelled(cancel: Option<&AtomicBool>) -> bool {
     cancel.is_some_and(|flag| flag.load(Ordering::SeqCst))
+}
+
+fn refuse_foreign_backup(out_path: &Path, device_id: &str) -> Result<()> {
+    let receipt = receipt_path_for(out_path);
+    if !receipt.exists() {
+        return Ok(());
+    }
+    let text = fs::read_to_string(&receipt)?;
+    if let Some(existing) = text.lines().find_map(|line| line.strip_prefix("device=")) {
+        if existing != device_id {
+            return Err(anyhow!(
+                "refusing to overwrite backup from another device ({existing})"
+            ));
+        }
+    }
+    Ok(())
 }
 
 fn handshake_v10<S: CredentialStore>(

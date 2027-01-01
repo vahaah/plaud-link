@@ -1,4 +1,6 @@
-use plaud_cli::{pair, pull, pull_with_protocol, FakeDevice, FakeDeviceV20, MemoryKeychain};
+use plaud_cli::{
+    pair, pull, pull_with_protocol, write_receipt, FakeDevice, FakeDeviceV20, MemoryKeychain,
+};
 use plaud_core::credentials::SecretBytes;
 use plaud_core::ogg::{pack_ogg_opus, verify_ogg_opus};
 use plaud_core::protocol_v20::encrypt_container;
@@ -48,6 +50,39 @@ fn duplicate_retransmit_still_writes_verified_ogg() {
     let out = dir.path().join("rec.ogg");
     pull(&mut device, &store, "fake-nb100", 7, 240, &out).unwrap();
     verify_ogg_opus(&fs::read(&out).unwrap()).unwrap();
+}
+
+#[test]
+fn gap_recovery_drains_stop_ack_across_a_long_window() {
+    let mut device = FakeDevice::new(raw_frames(100), 7);
+    device.drop_offset = Some(80);
+    let mut store = MemoryKeychain::new();
+    pair(&mut device, &mut store, "fake-nb100", token()).unwrap();
+    let dir = tempdir().unwrap();
+    let out = dir.path().join("long.ogg");
+    pull(&mut device, &store, "fake-nb100", 7, 8000, &out).unwrap();
+    verify_ogg_opus(&fs::read(&out).unwrap()).unwrap();
+}
+
+#[test]
+fn second_device_cannot_overwrite_another_devices_backup() {
+    let dir = tempdir().unwrap();
+    let out = dir.path().join("7.ogg");
+    let ogg = pack_ogg_opus(&raw_frames(2)).unwrap();
+    fs::write(&out, &ogg).unwrap();
+    write_receipt(&out, "other-device", 7, 160, &ogg).unwrap();
+    let before = fs::read(&out).unwrap();
+
+    let mut device = FakeDevice::new(raw_frames(2), 7);
+    let mut store = MemoryKeychain::new();
+    pair(&mut device, &mut store, "fake-nb100", token()).unwrap();
+    let err = pull(&mut device, &store, "fake-nb100", 7, 160, &out).unwrap_err();
+    assert!(
+        err.to_string()
+            .contains("refusing to overwrite backup from another device"),
+        "{err}"
+    );
+    assert_eq!(fs::read(&out).unwrap(), before);
 }
 
 #[test]

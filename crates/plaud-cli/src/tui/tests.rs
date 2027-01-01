@@ -115,6 +115,49 @@ fn list_selection_pull_progress_and_completion() {
 }
 
 #[test]
+fn leaving_dashboard_invalidates_bulk_pull_continuation() {
+    let mut state = dashboard_state();
+    apply_worker(
+        &mut state,
+        WorkerEvent::List(vec![
+            sample_recording(false),
+            RecordingRow {
+                session_id: 1_798_830_418,
+                size: 80,
+                saved: false,
+            },
+        ]),
+    );
+    let cmds = reduce(&mut state, Action::PullNew);
+    assert!(matches!(
+        cmds.as_slice(),
+        [super::state::Cmd::Pull {
+            session_id: 1_798_830_417,
+            ..
+        }]
+    ));
+    let cmds = reduce(&mut state, Action::Devices);
+    assert_eq!(state.view, View::DevicePicker);
+    assert!(matches!(
+        cmds.as_slice(),
+        [super::state::Cmd::Disconnect, super::state::Cmd::Scan]
+    ));
+    let late = apply_worker(
+        &mut state,
+        WorkerEvent::PullDone {
+            session_id: 1_798_830_417,
+            path: "./recordings/dev-1/1798830417.ogg".into(),
+        },
+    );
+    assert!(
+        late.is_empty(),
+        "late PullDone must not schedule another pull: {late:?}"
+    );
+    assert_eq!(state.view, View::DevicePicker);
+    assert_ne!(state.conn, ConnStatus::Connected);
+}
+
+#[test]
 fn delete_modal_confirm_and_cancel() {
     let mut state = dashboard_state();
     state.recordings[0].saved = true;
@@ -211,6 +254,7 @@ fn render_picker_shows_device_labels() {
 #[test]
 fn render_transfer_gauge_labels() {
     let mut state = dashboard_state();
+    reduce(&mut state, Action::PullSelected);
     apply_worker(
         &mut state,
         WorkerEvent::PullProgress {

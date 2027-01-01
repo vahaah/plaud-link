@@ -702,7 +702,7 @@ fn receipt_path(out: &Path) -> PathBuf {
     PathBuf::from(p)
 }
 
-pub(crate) fn write_receipt(
+pub fn write_receipt(
     out: &Path,
     device_id: &str,
     session_id: u32,

@@ -120,6 +120,7 @@ pub struct AppState {
     pub transfer: Option<Transfer>,
     pub modal: Option<DeleteModal>,
     pub should_quit: bool,
+    pub batch_generation: u64,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -212,6 +213,7 @@ impl AppState {
             transfer: None,
             modal: None,
             should_quit: false,
+            batch_generation: 0,
         };
         state.log("ready");
         state
@@ -366,6 +368,9 @@ pub fn apply_worker(state: &mut AppState, event: WorkerEvent) -> Vec<Cmd> {
             elapsed_ms,
             filename,
         } => {
+            if !accepts_transfer_events(state) {
+                return Vec::new();
+            }
             let remaining = state
                 .transfer
                 .as_ref()
@@ -382,6 +387,9 @@ pub fn apply_worker(state: &mut AppState, event: WorkerEvent) -> Vec<Cmd> {
             Vec::new()
         }
         WorkerEvent::PullDone { session_id, path } => {
+            if !accepts_transfer_events(state) {
+                return Vec::new();
+            }
             if let Some(row) = state
                 .recordings
                 .iter_mut()
@@ -442,7 +450,7 @@ pub fn apply_worker(state: &mut AppState, event: WorkerEvent) -> Vec<Cmd> {
         }
         WorkerEvent::Disconnected => {
             state.conn = ConnStatus::Disconnected;
-            state.transfer = None;
+            invalidate_batch(state);
             state.set_banner("disconnected — press c or r to reconnect");
             state.log("disconnected");
             Vec::new()
@@ -590,6 +598,7 @@ fn reduce_dashboard(state: &mut AppState, action: Action) -> Vec<Cmd> {
             state.view = View::DevicePicker;
             state.conn = ConnStatus::Disconnected;
             state.recordings.clear();
+            invalidate_batch(state);
             vec![Cmd::Disconnect, Cmd::Scan]
         }
         Action::Rescan => Vec::new(),
@@ -668,8 +677,37 @@ fn looks_secret(line: &str) -> bool {
         || lower.contains("begin rsa")
 }
 
-pub fn ogg_path(out_dir: &Path, session_id: u32) -> PathBuf {
-    out_dir.join(format!("{session_id}.ogg"))
+pub fn sanitize_device_id(device_id: &str) -> String {
+    let cleaned: String = device_id
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '-' || c == '_' || c == '.' {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    if cleaned.is_empty() {
+        "device".into()
+    } else {
+        cleaned
+    }
+}
+
+pub fn ogg_path(out_dir: &Path, device_id: &str, session_id: u32) -> PathBuf {
+    out_dir
+        .join(sanitize_device_id(device_id))
+        .join(format!("{session_id}.ogg"))
+}
+
+fn accepts_transfer_events(state: &AppState) -> bool {
+    state.view == View::Dashboard && state.conn == ConnStatus::Connected && state.transfer.is_some()
+}
+
+fn invalidate_batch(state: &mut AppState) {
+    state.transfer = None;
+    state.batch_generation = state.batch_generation.saturating_add(1);
 }
 
 pub fn initial_cmds(state: &AppState) -> Vec<Cmd> {
