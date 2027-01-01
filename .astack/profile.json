@@ -1,0 +1,13 @@
+{
+  "tracker": {
+    "kind": "github",
+    "requirePartOf": true
+  },
+  "merge": {
+    "authority": "turn"
+  },
+  "plan": {
+    "glossary": "CONTEXT.md",
+    "adr": "docs/adr"
+  }
+}

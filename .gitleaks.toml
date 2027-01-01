@@ -1,0 +1,16 @@
+title = "plaud-link"
+
+[extend]
+useDefault = true
+
+[allowlist]
+description = "Synthetic fixtures and docs may contain placeholder tokens that are not secrets."
+paths = [
+    '''fixtures/synthetic/.*''',
+    '''docs/.*''',
+    '''target/.*''',
+    '''packages/plaud-wasm/pkg/.*''',
+]
+regexes = [
+    '''SYNTHETIC[_-][A-Z0-9_]+''',
+]

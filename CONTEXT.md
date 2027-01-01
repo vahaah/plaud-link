@@ -1,0 +1,14 @@
+# Context
+
+| Term | Meaning |
+|---|---|
+| NB-100 | Plaud Note recorder targeted first |
+| portVersion | Advertisement bytes 18-19 of manufacturer data `0x005D` |
+| ProtocolV10 | Plaintext GATT `0x1910` protocol used when portVersion is below 20 |
+| ProtocolV20 | RSA-wrapped ChaCha20-Poly1305 session used when portVersion is 20 or above |
+| bind token | 32-byte handshake secret stored in the credential store |
+| CMD 28 | Start or resume a file pull from `lastPosition` |
+| CMD 29 | Stop transfer |
+| CMD 30 | Explicit delete |
+| granule clock | RFC 7845 48 kHz sample counter; 20 ms Opus frames advance by 960 |
+| SAVE_RAW_FILE | Device setting that writes an extra uncompressed copy |

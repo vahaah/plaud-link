@@ -1,0 +1,16 @@
+[package]
+name = "plaud-wasm"
+description = "wasm-bindgen bindings for the sans-I/O plaud-core protocol and Ogg packager."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+plaud-core.workspace = true
+wasm-bindgen = "0.2"
+js-sys = "0.3"

@@ -1,0 +1,12 @@
+/target/
+**/*.rs.bk
+.DS_Store
+/packages/plaud-wasm/pkg/
+/packages/plaud-wasm/node_modules/
+/packages/plaud-wasm/pkg-node/
+*.opus
+*.ogg
+*.part
+*.wav
+.env
+.env.*
