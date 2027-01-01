@@ -1,5 +1,7 @@
 use anyhow::{anyhow, Result};
-use plaud_core::command::{decode_list_response_v20, decode_status_response, Command};
+use plaud_core::command::{
+    decode_list_response_v20, decode_status_response, Command, CMD_LIST, CMD_STATUS,
+};
 use plaud_core::credentials::{CredentialStore, SecretBytes};
 use plaud_core::frame::encode_command;
 use plaud_core::ogg::verify_ogg_opus;
@@ -107,16 +109,52 @@ pub fn flush_writes(transport: &mut impl Transport, sm: &mut ProtocolV20) -> Res
     Ok(())
 }
 
+const CMD_BATTERY: u16 = 9;
+const CMD_DEVICE_STATUS: u16 = 141;
+
+fn frame_command(plain: &[u8]) -> Option<u16> {
+    if plain.len() >= 3 && plain[0] == 1 {
+        Some(u16::from_le_bytes([plain[1], plain[2]]))
+    } else {
+        None
+    }
+}
+
+fn is_unsolicited_push(plain: &[u8]) -> bool {
+    matches!(
+        frame_command(plain),
+        Some(CMD_BATTERY) | Some(CMD_DEVICE_STATUS)
+    )
+}
+
 pub fn next_frame(transport: &mut impl Transport, sm: &mut ProtocolV20) -> Result<Vec<u8>> {
     loop {
         flush_writes(transport, sm)?;
         let pkt = transport.notify()?;
         match sm.handle_notify(&pkt).map_err(|e| anyhow!(e))? {
-            V20Notify::Frame(plain) => return Ok(plain),
+            V20Notify::Frame(plain) => {
+                if is_unsolicited_push(&plain) {
+                    continue;
+                }
+                return Ok(plain);
+            }
             V20Notify::Progress
             | V20Notify::PublicKeyRequested
             | V20Notify::SessionEstablished
             | V20Notify::HandshakeOk => {}
+        }
+    }
+}
+
+fn next_command_frame(
+    transport: &mut impl Transport,
+    sm: &mut ProtocolV20,
+    expected: u16,
+) -> Result<Vec<u8>> {
+    loop {
+        let plain = next_frame(transport, sm)?;
+        if frame_command(&plain) == Some(expected) {
+            return Ok(plain);
         }
     }
 }
@@ -128,7 +166,7 @@ pub fn status_v20<S: CredentialStore>(
 ) -> Result<String> {
     let mut sm = handshake_v20(transport, store, device_id)?;
     sm.request_status().map_err(|e| anyhow!(e))?;
-    let rsp = next_frame(transport, &mut sm)?;
+    let rsp = next_command_frame(transport, &mut sm, CMD_STATUS)?;
     let st = decode_status_response(&rsp).map_err(|e| anyhow!(e))?;
     sm.disconnect();
     transport.disconnect()?;
@@ -142,7 +180,7 @@ pub fn list_v20<S: CredentialStore>(
 ) -> Result<String> {
     let mut sm = handshake_v20(transport, store, device_id)?;
     sm.request_list().map_err(|e| anyhow!(e))?;
-    let rsp = next_frame(transport, &mut sm)?;
+    let rsp = next_command_frame(transport, &mut sm, CMD_LIST)?;
     let entries = decode_list_response_v20(&rsp).map_err(|e| anyhow!(e))?;
     sm.disconnect();
     transport.disconnect()?;
@@ -159,7 +197,7 @@ pub fn listed_session_size_v20(
     session_id: u32,
 ) -> Result<u32> {
     sm.request_list().map_err(|e| anyhow!(e))?;
-    let rsp = next_frame(transport, sm)?;
+    let rsp = next_command_frame(transport, sm, CMD_LIST)?;
     let entries = decode_list_response_v20(&rsp).map_err(|e| anyhow!(e))?;
     entries
         .into_iter()
@@ -278,7 +316,7 @@ pub fn delete_v20<S: CredentialStore>(
     }
     let mut sm = handshake_v20(transport, store, device_id)?;
     sm.request_status().map_err(|e| anyhow!(e))?;
-    let status_bytes = match next_frame(transport, &mut sm) {
+    let status_bytes = match next_command_frame(transport, &mut sm, CMD_STATUS) {
         Ok(b) => b,
         Err(_) => {
             sm.disconnect();
@@ -351,8 +389,9 @@ pub struct FakeDeviceV20 {
     key_chunks: Vec<Vec<u8>>,
     session: Option<SessionKeys>,
     send_seq: u32,
-    recv_seq: u32,
+    last_rx_seq: Option<u32>,
     pub decrypted_cmds: Vec<u16>,
+    pub emit_unsolicited: bool,
 }
 
 impl FakeDeviceV20 {
@@ -382,10 +421,15 @@ impl FakeDeviceV20 {
             sn_chunks: Vec::new(),
             key_chunks: Vec::new(),
             session: None,
-            send_seq: 2,
-            recv_seq: 0,
+            send_seq: 0,
+            last_rx_seq: None,
             decrypted_cmds: Vec::new(),
+            emit_unsolicited: false,
         }
+    }
+
+    pub fn emit_unsolicited_pushes(&mut self) {
+        self.emit_unsolicited = true;
     }
 
     pub fn require_public_key(&mut self) {
@@ -432,8 +476,8 @@ impl FakeDeviceV20 {
         };
         let wrapped = wrap_session_secret(&self.public, &keys).expect("wrap session");
         self.session = Some(keys);
-        self.send_seq = 2;
-        self.recv_seq = 0;
+        self.send_seq = 0;
+        self.last_rx_seq = None;
         for chunk in encode_chunked(65042, &wrapped).expect("session chunks") {
             self.notify_q.push(chunk);
         }
@@ -454,8 +498,10 @@ impl FakeDeviceV20 {
             Command::Handshake { token } => {
                 let status = if token == self.token { 0 } else { 1 };
                 self.encrypt_notify(&encode_command(1, &[status, 20, 0]));
+                self.queue_unsolicited();
             }
             Command::Status => {
+                self.queue_unsolicited();
                 let mut payload = vec![0u8; 12];
                 payload[0] = 1;
                 if self.recording_active {
@@ -464,6 +510,7 @@ impl FakeDeviceV20 {
                 self.encrypt_notify(&encode_command(3, &payload));
             }
             Command::List { .. } => {
+                self.queue_unsolicited();
                 let entries: Vec<_> = self
                     .recordings
                     .iter()
@@ -555,9 +602,9 @@ impl Transport for FakeDeviceV20 {
             return Err(anyhow!("expected pre-handshake chunk"));
         }
         let keys = self.session.clone().expect("session");
-        let (seq, plain) = plaud_core::protocol_v20::open_packet(&keys, bytes, self.recv_seq)
+        let (seq, plain) = plaud_core::protocol_v20::open_packet(&keys, bytes, self.last_rx_seq)
             .map_err(|e| anyhow!(e))?;
-        self.recv_seq = seq;
+        self.last_rx_seq = Some(seq);
         self.handle_plain(&plain)
     }
 
@@ -581,6 +628,17 @@ impl Transport for FakeDeviceV20 {
         self.session = None;
         self.sn_chunks.clear();
         self.key_chunks.clear();
+        self.last_rx_seq = None;
         Ok(())
+    }
+}
+
+impl FakeDeviceV20 {
+    fn queue_unsolicited(&mut self) {
+        if !self.emit_unsolicited {
+            return;
+        }
+        self.encrypt_notify(&encode_command(CMD_BATTERY, &[80]));
+        self.encrypt_notify(&encode_command(CMD_DEVICE_STATUS, &[1, 0, 0, 0]));
     }
 }

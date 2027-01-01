@@ -128,7 +128,7 @@ pub fn seal_packet(keys: &SessionKeys, seq: u32, plaintext: &[u8]) -> Result<Vec
     inner.extend_from_slice(&seq.to_le_bytes());
     inner.extend_from_slice(plaintext);
     let nonce = Nonce::from_slice(&keys.nonce);
-    let ct = cipher
+    cipher
         .encrypt(
             nonce,
             Payload {
@@ -136,20 +136,16 @@ pub fn seal_packet(keys: &SessionKeys, seq: u32, plaintext: &[u8]) -> Result<Vec
                 aad: &keys.aad,
             },
         )
-        .map_err(|_| Error::Crypto)?;
-    let mut out = Vec::with_capacity(4 + ct.len());
-    out.extend_from_slice(&seq.to_le_bytes());
-    out.extend_from_slice(&ct);
-    Ok(out)
+        .map_err(|_| Error::Crypto)
 }
 
-pub fn open_packet(keys: &SessionKeys, packet: &[u8], last_seq: u32) -> Result<(u32, Vec<u8>)> {
-    if packet.len() < 4 + 16 {
+pub fn open_packet(
+    keys: &SessionKeys,
+    packet: &[u8],
+    last_seq: Option<u32>,
+) -> Result<(u32, Vec<u8>)> {
+    if packet.len() < 16 {
         return Err(Error::Truncated);
-    }
-    let seq = u32::from_le_bytes(packet[0..4].try_into().unwrap());
-    if seq <= last_seq {
-        return Err(Error::Crypto);
     }
     let cipher = ChaCha20Poly1305::new((&keys.key).into());
     let nonce = Nonce::from_slice(&keys.nonce);
@@ -157,7 +153,7 @@ pub fn open_packet(keys: &SessionKeys, packet: &[u8], last_seq: u32) -> Result<(
         .decrypt(
             nonce,
             Payload {
-                msg: &packet[4..],
+                msg: packet,
                 aad: &keys.aad,
             },
         )
@@ -165,9 +161,11 @@ pub fn open_packet(keys: &SessionKeys, packet: &[u8], last_seq: u32) -> Result<(
     if plain.len() < 4 {
         return Err(Error::Crypto);
     }
-    let inner_seq = u32::from_le_bytes(plain[0..4].try_into().unwrap());
-    if inner_seq != seq {
-        return Err(Error::Crypto);
+    let seq = u32::from_le_bytes(plain[0..4].try_into().unwrap());
+    if let Some(prev) = last_seq {
+        if seq <= prev {
+            return Err(Error::Crypto);
+        }
     }
     Ok((seq, plain[4..].to_vec()))
 }
@@ -520,7 +518,7 @@ pub struct ProtocolV20 {
     bind_token: Option<SecretBytes>,
     session: Option<SessionKeys>,
     send_seq: u32,
-    recv_seq: u32,
+    last_rx_seq: Option<u32>,
     session_chunks: ChunkBuf,
     cnf_chunks: ChunkBuf,
 }
@@ -558,7 +556,7 @@ impl ProtocolV20 {
             bind_token: None,
             session: None,
             send_seq: SEND_SEQ_START,
-            recv_seq: 0,
+            last_rx_seq: None,
             session_chunks: ChunkBuf::new(),
             cnf_chunks: ChunkBuf::new(),
         }
@@ -657,7 +655,7 @@ impl ProtocolV20 {
                     let keys = unwrap_session_secret(private, &wrapped)?;
                     self.session = Some(keys);
                     self.send_seq = SEND_SEQ_START;
-                    self.recv_seq = 0;
+                    self.last_rx_seq = None;
                     self.queue_handshake()?;
                     self.state = V20State::Handshaking;
                     return Ok(V20Notify::SessionEstablished);
@@ -676,8 +674,8 @@ impl ProtocolV20 {
 
     fn handle_encrypted(&mut self, bytes: &[u8]) -> Result<V20Notify> {
         let keys = self.session.as_ref().ok_or(Error::Crypto)?;
-        let (seq, plain) = open_packet(keys, bytes, self.recv_seq)?;
-        self.recv_seq = seq;
+        let (seq, plain) = open_packet(keys, bytes, self.last_rx_seq)?;
+        self.last_rx_seq = Some(seq);
         if self.state == V20State::Handshaking {
             if let Ok(rsp) = decode_handshake_response(&plain) {
                 if rsp.status != 0 {
@@ -778,7 +776,7 @@ impl ProtocolV20 {
         self.pending_writes.clear();
         self.session = None;
         self.send_seq = SEND_SEQ_START;
-        self.recv_seq = 0;
+        self.last_rx_seq = None;
         self.session_chunks.clear();
         self.cnf_chunks.clear();
         self.recording_active = false;

@@ -44,7 +44,7 @@ Pre-handshake, before the bind-token handshake:
 1. Send `sn-sign` as `PRE_HANDSHAKE` (`65040` / `0xFE10`) chunks: `[cmd u16 LE][total u8][index u8][<=100 bytes]`.
 2. If the device answers `65041` / `0xFE11`, send the owner RSA public key PEM as `RSA_PUBLIC_KEY` (`65042` / `0xFE12`) chunks. A device that already holds the key skips this step.
 3. Reassemble `0xFE12` session-secret chunks, RSA PKCS#1 v1.5 unwrap key[32] + nonce[12] + AAD[12], and verify the trailing ChaCha20-Poly1305 payload decrypts to `PLAUD.AI`.
-4. From then on every packet is `seq u32 LE || ChaCha20-Poly1305(seq || frame)`. The sender sequence starts at 2. Receivers drop a sequence that is not strictly greater than the last accepted value.
+4. From then on every packet is raw `ciphertext || tag` from `ChaCha20-Poly1305(key, nonce, aad, seq_le32 || packet)`. The sequence lives inside the AEAD plaintext; there is no outer plaintext `seq` prefix. The sender sequence starts at 2. The first received packet may use `seq = 0` or `1`. Later packets must be strictly greater than the last accepted sequence.
 
 After the session is up, the existing commands run encrypted: handshake CMD 1, status, list, pull CMD 28, stop CMD 29, and delete CMD 30. Pull never sends CMD 30.
 

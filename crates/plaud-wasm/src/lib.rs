@@ -197,6 +197,7 @@ mod tests {
     };
     use plaud_core::ogg::pack_ogg_opus;
     use plaud_core::protocol::{select_protocol, ProtocolKind};
+    use plaud_core::protocol_v20::{open_packet, seal_packet, SessionKeys};
     use plaud_core::Error;
 
     #[test]
@@ -265,5 +266,38 @@ mod tests {
         session.set_recording(false);
         let emitted = session.delete_checked(7, true, &ogg).unwrap().unwrap();
         assert_eq!(u16::from_le_bytes([emitted[1], emitted[2]]), 30);
+    }
+
+    fn v20_keys() -> SessionKeys {
+        SessionKeys {
+            key: [7u8; 32],
+            nonce: [8u8; 12],
+            aad: [9u8; 12],
+        }
+    }
+
+    #[test]
+    fn protocol_v20_seal_open_raw_ciphertext_and_tag() {
+        let keys = v20_keys();
+        let mut handshake = vec![1u8, 1, 0, 2, 0, 0];
+        handshake.extend_from_slice(&[0x11; 32]);
+        assert_eq!(handshake.len(), 38);
+        let pkt = seal_packet(&keys, 2, &handshake).unwrap();
+        assert_eq!(pkt.len(), 58);
+        let (seq, plain) = open_packet(&keys, &pkt, None).unwrap();
+        assert_eq!(seq, 2);
+        assert_eq!(plain, handshake);
+        let (seq0, _) = open_packet(
+            &keys,
+            &seal_packet(&keys, 0, b"\x01\x01\x00").unwrap(),
+            None,
+        )
+        .unwrap();
+        assert_eq!(seq0, 0);
+        let first = seal_packet(&keys, 1, b"\x01\x03\x00").unwrap();
+        assert!(open_packet(&keys, &first, Some(1)).is_err());
+        let mut tampered = pkt;
+        tampered[0] ^= 1;
+        assert!(open_packet(&keys, &tampered, None).is_err());
     }
 }

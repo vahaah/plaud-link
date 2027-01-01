@@ -88,11 +88,13 @@ fn ready_machine(private: &PrivateKey, require_pubkey: bool) -> (ProtocolV20, Se
     assert_eq!(sm.state, V20State::Handshaking);
     let hs = sm.take_writes();
     assert_eq!(hs.len(), 1);
-    let (_seq, plain) = open_packet(&session, &hs[0], 1).unwrap();
+    let (seq, plain) = open_packet(&session, &hs[0], None).unwrap();
+    assert_eq!(seq, 2);
+    assert_eq!(hs[0].len(), 4 + plain.len() + 16);
     assert_eq!(plain[0], 1);
     assert_eq!(u16::from_le_bytes([plain[1], plain[2]]), 1);
     let rsp = encode_command(1, &[0, 20, 0]);
-    let sealed = seal_packet(&session, 2, &rsp).unwrap();
+    let sealed = seal_packet(&session, 0, &rsp).unwrap();
     assert_eq!(sm.handle_notify(&sealed).unwrap(), V20Notify::HandshakeOk);
     assert_eq!(sm.state, V20State::Ready);
     (sm, session)
@@ -117,7 +119,8 @@ fn protocol_v20_handshake_establishes_session() {
     let opened = handshake_v20(&private, &wrapped).unwrap();
     assert_eq!(opened, session);
     let pkt = seal_packet(&opened, 2, b"\x01\x03\x00").unwrap();
-    let (seq, plain) = open_packet(&opened, &pkt, 1).unwrap();
+    assert_eq!(pkt.len(), 4 + 3 + 16);
+    let (seq, plain) = open_packet(&opened, &pkt, None).unwrap();
     assert_eq!(seq, 2);
     assert_eq!(plain, b"\x01\x03\x00");
 }
@@ -316,10 +319,10 @@ fn protocol_v20_fe12_reassembles_out_of_order_and_unwraps() {
     assert_eq!(sm.state, V20State::Handshaking);
     let hs = sm.take_writes();
     assert_eq!(hs.len(), 1);
-    let seq = u32::from_le_bytes(hs[0][0..4].try_into().unwrap());
-    assert_eq!(seq, 2);
-    let (opened, plain) = open_packet(&session, &hs[0], 1).unwrap();
+    assert_eq!(hs[0].len(), 58);
+    let (opened, plain) = open_packet(&session, &hs[0], None).unwrap();
     assert_eq!(opened, 2);
+    assert_eq!(plain.len(), 38);
     assert_eq!(u16::from_le_bytes([plain[1], plain[2]]), 1);
 }
 
@@ -329,9 +332,8 @@ fn protocol_v20_outgoing_seq_starts_at_2() {
     let (mut sm, session) = ready_machine(&private, false);
     sm.request_status().unwrap();
     let writes = sm.take_writes();
-    let seq = u32::from_le_bytes(writes[0][0..4].try_into().unwrap());
+    let (seq, plain) = open_packet(&session, &writes[0], Some(2)).unwrap();
     assert_eq!(seq, 3);
-    let (_seq, plain) = open_packet(&session, &writes[0], 2).unwrap();
     assert_eq!(u16::from_le_bytes([plain[1], plain[2]]), 3);
 }
 
@@ -363,22 +365,22 @@ fn protocol_v20_state_machine_pre_handshake_and_encrypted_commands() {
     let (mut sm, session) = ready_machine(&private, false);
     sm.request_status().unwrap();
     let status_writes = sm.take_writes();
-    let (_seq, plain) = open_packet(&session, &status_writes[0], 2).unwrap();
+    let (_seq, plain) = open_packet(&session, &status_writes[0], Some(2)).unwrap();
     assert_eq!(u16::from_le_bytes([plain[1], plain[2]]), 3);
 
     sm.request_list().unwrap();
     let list_writes = sm.take_writes();
-    let (_seq, plain) = open_packet(&session, &list_writes[0], 3).unwrap();
+    let (_seq, plain) = open_packet(&session, &list_writes[0], Some(3)).unwrap();
     assert_eq!(u16::from_le_bytes([plain[1], plain[2]]), 26);
 
     sm.start_pull(7, 0, 160).unwrap();
     assert_eq!(sm.state, V20State::Transferring);
     let pull_writes = sm.take_writes();
-    let (_seq, plain) = open_packet(&session, &pull_writes[0], 4).unwrap();
+    let (_seq, plain) = open_packet(&session, &pull_writes[0], Some(4)).unwrap();
     assert_eq!(u16::from_le_bytes([plain[1], plain[2]]), 28);
     sm.stop_transfer().unwrap();
     let stop = sm.take_writes();
-    let (_seq, plain) = open_packet(&session, &stop[0], 5).unwrap();
+    let (_seq, plain) = open_packet(&session, &stop[0], Some(5)).unwrap();
     assert_eq!(u16::from_le_bytes([plain[1], plain[2]]), 29);
 }
 
@@ -400,8 +402,10 @@ fn protocol_v20_replay_and_out_of_order_rejected() {
         V20Notify::Frame(_)
     ));
     assert!(sm.handle_notify(&first).is_err());
-    let older = seal_packet(&session, 2, &rsp).unwrap();
+    let older = seal_packet(&session, 0, &rsp).unwrap();
     assert!(sm.handle_notify(&older).is_err());
+    let equal = seal_packet(&session, 3, &rsp).unwrap();
+    assert!(sm.handle_notify(&equal).is_err());
 }
 
 #[test]
@@ -468,21 +472,117 @@ fn protocol_v20_list_decoder_reads_timestamp_layout() {
 
 proptest! {
     #[test]
-    fn protocol_v20_open_packet_rejects_non_monotonic_seq(seq in 1u32..40, last in 1u32..40) {
+    fn protocol_v20_open_packet_rejects_non_monotonic_seq(seq in 0u32..40, last in 0u32..40) {
         let keys = SessionKeys {
             key: [4u8; 32],
             nonce: [5u8; 12],
             aad: [6u8; 12],
         };
         let pkt = seal_packet(&keys, seq, b"\x01\x03\x00").unwrap();
+        prop_assert_eq!(pkt.len(), 4 + 3 + 16);
         if seq <= last {
-            prop_assert!(open_packet(&keys, &pkt, last).is_err());
+            prop_assert!(open_packet(&keys, &pkt, Some(last)).is_err());
         } else {
-            let (opened, plain) = open_packet(&keys, &pkt, last).unwrap();
+            let (opened, plain) = open_packet(&keys, &pkt, Some(last)).unwrap();
             prop_assert_eq!(opened, seq);
             prop_assert_eq!(plain, b"\x01\x03\x00");
         }
+        let (opened, plain) = open_packet(&keys, &pkt, None).unwrap();
+        prop_assert_eq!(opened, seq);
+        prop_assert_eq!(plain, b"\x01\x03\x00");
     }
+}
+
+#[test]
+fn protocol_v20_seal_is_raw_ciphertext_and_tag() {
+    let keys = SessionKeys {
+        key: [4u8; 32],
+        nonce: [5u8; 12],
+        aad: [6u8; 12],
+    };
+    let handshake = {
+        let mut frame = vec![1u8, 1, 0, 2, 0, 0];
+        frame.extend_from_slice(&[0x11; 32]);
+        frame
+    };
+    assert_eq!(handshake.len(), 38);
+    let pkt = seal_packet(&keys, 2, &handshake).unwrap();
+    assert_eq!(pkt.len(), 58);
+    let (seq, plain) = open_packet(&keys, &pkt, None).unwrap();
+    assert_eq!(seq, 2);
+    assert_eq!(plain, handshake);
+
+    let mut prefixed = 2u32.to_le_bytes().to_vec();
+    prefixed.extend_from_slice(&pkt);
+    assert!(open_packet(&keys, &prefixed, None).is_err());
+}
+
+fn handshake_machine(private: &PrivateKey) -> (ProtocolV20, SessionKeys) {
+    let mut store = MemoryCredentialStore::new();
+    store
+        .put(
+            &v20_sn_sign_store_key("dev"),
+            SecretBytes::new(vec![0xAB; 256]),
+        )
+        .unwrap();
+    store
+        .put(
+            &v20_private_key_store_key("dev"),
+            SecretBytes::new(pem_pkcs8(private).into_bytes()),
+        )
+        .unwrap();
+    store
+        .put(
+            "dev",
+            SecretBytes::new(b"0123456789abcdef0123456789abcdef".to_vec()),
+        )
+        .unwrap();
+    let mut sm = ProtocolV20::new();
+    sm.load_credentials(&store, "dev").unwrap();
+    sm.on_connected().unwrap();
+    sm.start_pre_handshake().unwrap();
+    let _ = sm.take_writes();
+    let session = SessionKeys {
+        key: [7u8; 32],
+        nonce: [8u8; 12],
+        aad: [9u8; 12],
+    };
+    let wrapped = wrap_session_secret(&private.to_public_key(), &session).unwrap();
+    for chunk in encode_chunked(65042, &wrapped).unwrap() {
+        let _ = sm.handle_notify(&chunk).unwrap();
+    }
+    let _ = sm.take_writes();
+    (sm, session)
+}
+
+#[test]
+fn protocol_v20_first_reply_accepts_seq_zero_or_one() {
+    let hs = encode_command(1, &[0, 20, 0]);
+    for seq in [0u32, 1] {
+        let (private, _) = keys();
+        let (mut sm, session) = handshake_machine(&private);
+        let sealed = seal_packet(&session, seq, &hs).unwrap();
+        assert_eq!(sm.handle_notify(&sealed).unwrap(), V20Notify::HandshakeOk);
+        assert_eq!(sm.state, V20State::Ready);
+    }
+}
+
+#[test]
+fn protocol_v20_rejects_tampered_ciphertext_or_tag() {
+    let keys = SessionKeys {
+        key: [4u8; 32],
+        nonce: [5u8; 12],
+        aad: [6u8; 12],
+    };
+    let pkt = seal_packet(&keys, 2, b"\x01\x03\x00").unwrap();
+    let mut bad_ct = pkt.clone();
+    bad_ct[0] ^= 0x01;
+    assert!(open_packet(&keys, &bad_ct, None).is_err());
+    let mut bad_tag = pkt;
+    let last = bad_tag.len() - 1;
+    bad_tag[last] ^= 0x01;
+    assert!(open_packet(&keys, &bad_tag, None).is_err());
+    assert!(open_packet(&keys, &[0u8; 15], None).is_err());
 }
 
 #[test]
