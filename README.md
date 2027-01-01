@@ -34,7 +34,7 @@
 
 This project is independent and is **not affiliated with, endorsed by, or supported by Plaud**.
 
-> **Status:** CI on `main` builds the workspace on Linux and macOS, runs the sans-I/O core tests (including invariants I1.1–I1.5), exercises `plaud-cli` against a fake transport, and loads `packages/plaud-wasm` in Bun and Node. A live NB-100 passive probe ([#2](https://github.com/vahaah/plaud-link/issues/2)) recorded `model=NB-100`, `portVersion=20`, `ProtocolV20` from manufacturer id `0x0059`. Interrupted pull and resume on a physical recorder ([#5](https://github.com/vahaah/plaud-link/issues/5)) and Expo Hermes WebAssembly load ([#6](https://github.com/vahaah/plaud-link/issues/6)) await maintainer hardware sign-off. `plaud-cli` auto-selects ProtocolV10 or ProtocolV20 from advertisement `portVersion`. ProtocolV20 needs `bootstrap-keys` (or `provision`) to store `sn-sign` and an RSA private key in the OS keychain.
+> **Status:** CI on `main` builds the workspace on Linux and macOS, runs the sans-I/O core tests (including invariants I1.1–I1.5), exercises `plaud-cli` against a fake transport, and loads `packages/plaud-wasm` in Bun and Node. A live NB-100 passive probe ([#2](https://github.com/vahaah/plaud-link/issues/2)) recorded `model=NB-100`, `portVersion=20`, `ProtocolV20` from manufacturer id `0x0059`. Interrupted pull and resume on a physical recorder ([#5](https://github.com/vahaah/plaud-link/issues/5)) and Expo Hermes WebAssembly load ([#6](https://github.com/vahaah/plaud-link/issues/6)) await maintainer hardware sign-off. `plaud-cli` auto-selects ProtocolV10 or ProtocolV20 from advertisement `portVersion`. ProtocolV20 needs `bootstrap-keys` (or `provision` plus a stored bind token) so `sn-sign`, the RSA private key, and the BLE bind token are in the OS keychain.
 
 ## About plaud-link
 
@@ -188,7 +188,7 @@ A recorder that is connected to iPhone usually stops advertising to the Mac.
 
 #### Provision, pair, status, list
 
-ProtocolV20 devices need owner credentials before a session can start. Prefer `bootstrap-keys`: it reads the `pld_ut` user token from stdin (or `--token-file`, including `-`), talks only to `https://*.plaud.ai`, and writes `sn-sign` plus the RSA private key into the OS keychain. The token never appears in argv, shell history, or `ps`. Nothing secret is written to disk. Success prints `provisioned`.
+ProtocolV20 devices need owner credentials before a session can start. Prefer `bootstrap-keys`: it reads the `pld_ut` user token from stdin (or `--token-file`, including `-`), talks only to `https://*.plaud.ai`, and writes `sn-sign`, the RSA private key, and the JWT `sub` bind token into the OS keychain. The token never appears in argv, shell history, or `ps`. Nothing secret is written to disk. Success prints `provisioned`.
 
 Copy `pld_ut` from the account website: DevTools → Application → Cookies. On macOS:
 

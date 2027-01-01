@@ -55,4 +55,4 @@ After the session is up, the existing commands run encrypted: handshake CMD 1, s
 
 Tests generate ephemeral RSA keys; no vendor keys are stored.
 
-`plaud-cli bootstrap-keys` fetches `sn-sign` and an RSA private key from the owner's account and stores them in the OS keychain. `plaud-cli provision` remains available when those values already exist as files. Status, list, pull, and delete then auto-select ProtocolV20 from the advertisement `portVersion`.
+`plaud-cli bootstrap-keys` fetches `sn-sign` and an RSA private key from the owner's account and stores them in the OS keychain, together with the JWT `sub` claim as the BLE bind token. `plaud-cli provision` remains available when those values already exist as files. Status, list, pull, and delete then auto-select ProtocolV20 from the advertisement `portVersion`.
