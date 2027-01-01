@@ -48,15 +48,25 @@ impl Transport for BtleTransport {
             time::sleep(Duration::from_secs(4)).await;
             let mut hits = Vec::new();
             for p in central.peripherals().await? {
-                if let Some(props) = p.properties().await? {
-                    for (id, data) in props.manufacturer_data {
-                        hits.push(ScanHit {
-                            id: p.id().to_string(),
-                            manufacturer_id: id,
-                            manufacturer_data: data,
-                        });
+                let (local_name, services, manufacturer_entries) = match p.properties().await? {
+                    Some(props) => {
+                        let mut services: Vec<String> =
+                            props.services.iter().map(ToString::to_string).collect();
+                        services.sort();
+                        services.dedup();
+                        let mut manufacturer_entries: Vec<(u16, Vec<u8>)> =
+                            props.manufacturer_data.into_iter().collect();
+                        manufacturer_entries.sort_by_key(|(id, _)| *id);
+                        (props.local_name, services, manufacturer_entries)
                     }
-                }
+                    None => (None, Vec::new(), Vec::new()),
+                };
+                hits.push(ScanHit {
+                    id: p.id().to_string(),
+                    local_name,
+                    services,
+                    manufacturer_entries,
+                });
             }
             let _ = central.stop_scan().await;
             Ok(hits)

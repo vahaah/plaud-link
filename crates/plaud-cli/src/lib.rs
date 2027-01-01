@@ -27,21 +27,123 @@ pub trait Transport {
     fn disconnect(&mut self) -> Result<()>;
 }
 
+/// Canonical BLE service UUID advertised by Plaud recorders.
+pub const PLAUD_SERVICE_UUID: &str = "00001910-0000-1000-8000-00805f9b34fb";
+
+const SERIAL_OFFSET: usize = 9;
+const PORT_VERSION_OFFSET: usize = 17;
+
 #[derive(Clone)]
 pub struct ScanHit {
     pub id: String,
-    pub manufacturer_id: u16,
-    pub manufacturer_data: Vec<u8>,
+    pub local_name: Option<String>,
+    pub services: Vec<String>,
+    pub manufacturer_entries: Vec<(u16, Vec<u8>)>,
+}
+
+impl ScanHit {
+    pub fn plaud_manufacturer_data(&self) -> Option<&[u8]> {
+        self.manufacturer_entries
+            .iter()
+            .find(|(id, _)| *id == MANUFACTURER_ID)
+            .map(|(_, data)| data.as_slice())
+    }
+
+    pub fn is_plaud_candidate(&self) -> bool {
+        self.plaud_manufacturer_data().is_some()
+            || self
+                .services
+                .iter()
+                .any(|uuid| uuid.eq_ignore_ascii_case(PLAUD_SERVICE_UUID))
+            || self
+                .local_name
+                .as_deref()
+                .is_some_and(|name| name.to_ascii_lowercase().starts_with("plaud"))
+    }
 }
 
 impl fmt::Debug for ScanHit {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("ScanHit")
             .field("id", &self.id)
-            .field("manufacturer_id", &self.manufacturer_id)
-            .field("manufacturer_data", &"[redacted]")
+            .field("local_name", &self.local_name)
+            .field("services", &self.services)
+            .field("manufacturer_entries", &"[redacted]")
             .finish()
     }
+}
+
+fn hex_bytes(bytes: &[u8]) -> String {
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+fn display_name(hit: &ScanHit) -> &str {
+    hit.local_name.as_deref().unwrap_or("none")
+}
+
+fn format_mfg_lens(entries: &[(u16, Vec<u8>)]) -> String {
+    let parts: Vec<String> = entries
+        .iter()
+        .map(|(id, data)| format!("0x{id:04X}(len={})", data.len()))
+        .collect();
+    format!("[{}]", parts.join(", "))
+}
+
+/// Diagnostic manufacturer summary. Never includes serial bytes `[9..17]`.
+pub fn redact_manufacturer_payload(data: &[u8]) -> String {
+    if data.len() < PORT_VERSION_OFFSET {
+        return format!("len={},redacted", data.len());
+    }
+    let head_end = 3.min(SERIAL_OFFSET).min(data.len());
+    format!(
+        "len={},head={},tail={}",
+        data.len(),
+        hex_bytes(&data[..head_end]),
+        hex_bytes(&data[PORT_VERSION_OFFSET..])
+    )
+}
+
+fn format_mfg_diag(entries: &[(u16, Vec<u8>)]) -> String {
+    let parts: Vec<String> = entries
+        .iter()
+        .map(|(id, data)| format!("0x{id:04X}({})", redact_manufacturer_payload(data)))
+        .collect();
+    format!("[{}]", parts.join(", "))
+}
+
+fn parsed_plaud_advertisement(hit: &ScanHit) -> Option<plaud_core::advertisement::Advertisement> {
+    let data = hit.plaud_manufacturer_data()?;
+    parse_advertisement(MANUFACTURER_ID, data).ok()
+}
+
+fn scan_candidate_line(hit: &ScanHit) -> Option<String> {
+    if let Some(ad) = parsed_plaud_advertisement(hit) {
+        return Some(format!(
+            "id={} model={} portVersion={}",
+            hit.id,
+            model_label(ad.model),
+            ad.port_version
+        ));
+    }
+    if hit.is_plaud_candidate() {
+        return Some(format!(
+            "id={} name={} model=unknown portVersion=unreadable mfg={}",
+            hit.id,
+            display_name(hit),
+            format_mfg_lens(&hit.manufacturer_entries)
+        ));
+    }
+    None
+}
+
+fn scan_all_hit_line(hit: &ScanHit) -> String {
+    format!(
+        "id={} name={} services=[{}] mfg={}",
+        hit.id,
+        display_name(hit),
+        hit.services.join(", "),
+        format_mfg_diag(&hit.manufacturer_entries)
+    )
 }
 
 pub struct MemoryKeychain {
@@ -98,20 +200,21 @@ impl CredentialStore for OsKeychain {
 
 pub fn scan_lines(transport: &mut impl Transport) -> Result<Vec<String>> {
     let hits = transport.scan()?;
+    Ok(hits.iter().filter_map(scan_candidate_line).collect())
+}
+
+pub fn scan_all_lines(transport: &mut impl Transport) -> Result<Vec<String>> {
+    let hits = transport.scan()?;
     let mut lines = Vec::new();
-    for hit in hits {
-        if hit.manufacturer_id != MANUFACTURER_ID {
-            continue;
-        }
-        let ad = parse_advertisement(hit.manufacturer_id, &hit.manufacturer_data)
-            .map_err(|e| anyhow!(e))?;
-        lines.push(format!(
-            "id={} model={} portVersion={}",
-            hit.id,
-            model_label(ad.model),
-            ad.port_version
-        ));
+    if hits.is_empty() {
+        lines.push(
+            "peripherals=0 (check Bluetooth permission and ensure the recorder is awake and disconnected from iPhone)"
+                .into(),
+        );
+        return Ok(lines);
     }
+    lines.push(format!("peripherals={}", hits.len()));
+    lines.extend(hits.iter().map(scan_all_hit_line));
     Ok(lines)
 }
 
@@ -125,19 +228,26 @@ pub fn probe_branch(port_version: u16) -> &'static str {
 
 pub fn probe_note(transport: &mut impl Transport) -> Result<String> {
     let hits = transport.scan()?;
-    for hit in hits {
-        if hit.manufacturer_id != MANUFACTURER_ID {
-            continue;
+    for hit in &hits {
+        if let Some(ad) = parsed_plaud_advertisement(hit) {
+            return Ok(format!(
+                "id={} model={} portVersion={} branch={}",
+                hit.id,
+                model_label(ad.model),
+                ad.port_version,
+                probe_branch(ad.port_version)
+            ));
         }
-        let ad = parse_advertisement(hit.manufacturer_id, &hit.manufacturer_data)
-            .map_err(|e| anyhow!(e))?;
-        return Ok(format!(
-            "id={} model={} portVersion={} branch={}",
-            hit.id,
-            model_label(ad.model),
-            ad.port_version,
-            probe_branch(ad.port_version)
-        ));
+    }
+    for hit in &hits {
+        if hit.is_plaud_candidate() {
+            return Ok(format!(
+                "id={} model=unknown portVersion=unreadable branch=unreadable candidate_name={} mfg={}",
+                hit.id,
+                display_name(hit),
+                format_mfg_lens(&hit.manufacturer_entries)
+            ));
+        }
     }
     Ok("model=unknown portVersion=unreadable branch=unreadable".into())
 }
@@ -459,8 +569,9 @@ impl Transport for FakeDevice {
     fn scan(&mut self) -> Result<Vec<ScanHit>> {
         Ok(vec![ScanHit {
             id: "fake-nb100".into(),
-            manufacturer_id: MANUFACTURER_ID,
-            manufacturer_data: self.manufacturer_data.clone(),
+            local_name: None,
+            services: Vec::new(),
+            manufacturer_entries: vec![(MANUFACTURER_ID, self.manufacturer_data.clone())],
         }])
     }
 
