@@ -34,4 +34,5 @@ keyring = { version = "3", features = ["windows-native"] }
 keyring = { version = "3", features = ["linux-native-sync-persistent"] }
 
 [dev-dependencies]
+sha2 = "0.10"
 tempfile = "3"

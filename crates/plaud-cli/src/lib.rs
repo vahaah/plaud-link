@@ -197,6 +197,19 @@ pub fn pull<S: CredentialStore>(
     out_path: &Path,
 ) -> Result<String> {
     handshake(transport, store, device_id)?;
+    let listed_size = match listed_session_size(transport, session_id) {
+        Ok(size) => size,
+        Err(e) => {
+            let _ = transport.disconnect();
+            return Err(e);
+        }
+    };
+    if listed_size != file_size {
+        let _ = transport.disconnect();
+        return Err(anyhow!(
+            "requested size {file_size} does not match listed recording size {listed_size}"
+        ));
+    }
     let part = part_path(out_path);
     if let Some((meta_device, meta_session, meta_size)) = part::read_meta(&part)? {
         if meta_device != device_id || meta_session != session_id || meta_size != file_size {
@@ -294,8 +307,16 @@ pub fn delete<S: CredentialStore>(
         return Err(anyhow!("empty backup cannot authorize deletion"));
     }
     let receipt = load_receipt(device_id, session_id, ogg, receipt_path)?;
+    let listed_size = match listed_session_size(transport, session_id) {
+        Ok(size) => size,
+        Err(e) => {
+            let _ = transport.disconnect();
+            return Err(e);
+        }
+    };
     let digest_ok = receipt.sha256 == sha256_hex(ogg);
-    let length_ok = receipt.raw_len == (info.frames as u32) * 80;
+    let raw_len = (info.frames as u32) * 80;
+    let length_ok = receipt.raw_len == raw_len && receipt.raw_len == listed_size;
     let mut sm = ProtocolV10::new();
     sm.on_connected().ok();
     sm.state = plaud_core::State::Handshaked;
@@ -347,6 +368,26 @@ fn handshake<S: CredentialStore>(
         return Err(anyhow!("handshake failed"));
     }
     Ok(())
+}
+
+fn listed_session_size(transport: &mut impl Transport, session_id: u32) -> Result<u32> {
+    transport.write(
+        &Command::List {
+            session_id: 0,
+            timestamp: 0,
+            retry: false,
+        }
+        .encode(),
+    )?;
+    let rsp = transport
+        .notify()
+        .map_err(|_| anyhow!("could not list recordings"))?;
+    let entries = decode_list_response(&rsp).map_err(|e| anyhow!(e))?;
+    entries
+        .into_iter()
+        .find(|e| e.session_id == session_id)
+        .map(|e| e.file_size)
+        .ok_or_else(|| anyhow!("session {session_id} is not listed on the device"))
 }
 
 fn part_path(out: &Path) -> PathBuf {

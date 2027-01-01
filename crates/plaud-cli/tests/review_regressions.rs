@@ -2,6 +2,7 @@ use plaud_cli::{delete, pair, probe_note, pull, scan_lines, FakeDevice, MemoryKe
 use plaud_core::advertisement::{encode_advertisement, Advertisement};
 use plaud_core::credentials::{CredentialStore, SecretBytes};
 use plaud_core::ogg::pack_ogg_opus;
+use sha2::{Digest, Sha256};
 use std::fs;
 use tempfile::tempdir;
 
@@ -200,7 +201,7 @@ fn pull_refuses_partial_from_another_session() {
     let dir = tempdir().unwrap();
     let out = dir.path().join("rec.ogg");
     let (mut device_a, store) = paired_device(raw_frames(4, 0x11), 7);
-    device_a.interrupt_after(3);
+    device_a.interrupt_after(4);
     assert!(pull(&mut device_a, &store, "fake-nb100", 7, 320, &out).is_err());
 
     let mut device_b = FakeDevice::new(raw_frames(4, 0x22), 8);
@@ -225,7 +226,7 @@ fn interrupted_pull_appends_partial_bytes() {
     let dir = tempdir().unwrap();
     let out = dir.path().join("rec.ogg");
     let (mut device, store) = paired_device(raw_frames(4, 0x11), 7);
-    device.interrupt_after(3);
+    device.interrupt_after(4);
     assert!(pull(&mut device, &store, "fake-nb100", 7, 320, &out).is_err());
     let part = dir.path().join("rec.ogg.part");
     let first = fs::read(&part).unwrap();
@@ -240,4 +241,66 @@ fn interrupted_pull_appends_partial_bytes() {
         "resume must keep previously appended prefix"
     );
     assert!(second.len() >= first_len);
+}
+
+#[test]
+fn pull_refuses_size_that_understates_listed_recording() {
+    let dir = tempdir().unwrap();
+    let out = dir.path().join("trunc.ogg");
+    let (mut device, store) = paired_device(raw_frames(2, 0x11), 7);
+    let err = pull(&mut device, &store, "fake-nb100", 7, 80, &out);
+    assert!(
+        err.is_err(),
+        "caller size 80 must not complete a 160-byte listed recording"
+    );
+    assert!(
+        !out.exists(),
+        "truncated pull must not write a certified backup"
+    );
+    let receipt = {
+        let mut p = out.as_os_str().to_os_string();
+        p.push(".receipt");
+        std::path::PathBuf::from(p)
+    };
+    assert!(!receipt.exists());
+    assert!(device.recordings.contains_key(&7));
+    assert!(!device.sent_cmd(30));
+}
+
+#[test]
+fn delete_refuses_backup_shorter_than_listed_recording() {
+    let dir = tempdir().unwrap();
+    let out = dir.path().join("trunc.ogg");
+    let (mut device, store) = paired_device(raw_frames(2, 0x11), 7);
+    let ogg = pack_ogg_opus(&raw_frames(1, 0x11)).unwrap();
+    fs::write(&out, &ogg).unwrap();
+    let receipt = {
+        let mut p = out.as_os_str().to_os_string();
+        p.push(".receipt");
+        std::path::PathBuf::from(p)
+    };
+    let digest = Sha256::digest(&ogg)
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect::<String>();
+    fs::write(
+        &receipt,
+        format!("device=fake-nb100\nsession=7\nraw_len=80\nsha256={digest}\n"),
+    )
+    .unwrap();
+    let err = delete(
+        &mut device,
+        &store,
+        "fake-nb100",
+        7,
+        true,
+        Some(&ogg),
+        Some(receipt.as_path()),
+    );
+    assert!(
+        err.is_err(),
+        "a one-frame backup must not delete a two-frame listed session"
+    );
+    assert!(!device.sent_cmd(30));
+    assert_eq!(device.recordings.get(&7).map(Vec::len), Some(160));
 }

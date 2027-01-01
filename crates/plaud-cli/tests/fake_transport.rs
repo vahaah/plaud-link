@@ -62,7 +62,7 @@ fn interrupted_pull_resumes_to_identical_ogg() {
     let out_resume = dir.path().join("resume.ogg");
     let mut interrupted = FakeDevice::new(raw, 7);
     pair(&mut interrupted, &mut store, "fake-nb100", token()).unwrap();
-    interrupted.interrupt_after(3); // handshake notify + a couple of data packets
+    interrupted.interrupt_after(4); // handshake, list, then data packets
     let err = pull(&mut interrupted, &store, "fake-nb100", 7, 320, &out_resume);
     assert!(err.is_err());
     interrupted.interrupt_after = None;
